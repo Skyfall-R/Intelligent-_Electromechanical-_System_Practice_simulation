@@ -669,7 +669,10 @@ print("TUNABLES "
       f"closed_loop={'on' if _drive_closed_loop else 'OFF'} "
       f"intake_yaw={os.environ.get('INTAKE_YAW_GAIN', '1.5')} "
       f"arm_tol={os.environ.get('SERVO_ARM_TOL', '0.03')} "
-      f"stow_adv={INTAKE_STOW_ADVANCE_MAX:.3f} dyn={INTAKE_DYN_MODE}", flush=True)
+      # INTAKE_DYN_MODE 在文件更靠后才定义（1168 行），这里不能引用 ——
+      # 第一版直接写了它，开跑就 NameError 崩掉。直接读环境变量，不依赖定义顺序。
+      f"stow_adv={INTAKE_STOW_ADVANCE_MAX:.3f} "
+      f"dyn={os.environ.get('INTAKE_DYN', 'off')}", flush=True)
 
 
 _roller_angle_prev = 0.0
