@@ -41,12 +41,12 @@ TIME_STEP = 12          # 控制周期，必须是世界 basicTimeStep(4 ms) 的
 # 把 +186 mm 对 +190 mm（98%）打印成对 −190 mm（−98%）。
 # 我据此在控制器里禁掉了合成运动 —— 等于自己砍掉了麦轮最主要的能力。
 # ===========================================================================
-MAX_LINEAR_SPEED = 0.50
+MAX_LINEAR_SPEED = float(os.environ.get("MAX_LIN", "0.50"))
 # 偏航到 1.30 rad/s 仍有 90% 效率、无饱和迹象。差速时代那条"指令越大转得越慢"
 # （0.55→78%、1.20→25%）在麦轮上完全不成立：滑移转向的偏航力矩要靠四个轮子
 # 纵向摩擦硬拧，超过附着极限就只是原地打滑；麦轮的偏航是四个轮的辊子分量
 # 正交合成出来的，不跟纵向附着抢余量。取 1.20，比原来的 0.60 翻一倍。
-MAX_ANGULAR_SPEED = 1.20
+MAX_ANGULAR_SPEED = float(os.environ.get("MAX_ANG", "1.20"))
 # 麦克纳姆参数
 MECANUM_L = 0.210          # 半轴距 + 半轮距 = 0.055 + 0.155
 WHEEL_MAX_RAD_S = 28.0     # 与世界文件里轮电机 maxVelocity 一致
@@ -55,12 +55,12 @@ WHEEL_MAX_RAD_S = 28.0     # 与世界文件里轮电机 maxVelocity 一致
 #   三次的位移都是 496.0 mm，里程计都是 0.25 —— 超发一点用都没有。
 # 物理上说得通：横移时四个轮的驱动力方向两两相反，只有辊子分量的合力在推车，
 # 有效牵引只有前进的一半左右。留 5% 余量取 0.235。
-MECANUM_STRAFE_CAP = 0.235
+MECANUM_STRAFE_CAP = float(os.environ.get("STRAFE_CAP", "0.235"))
 MAX_STRAFE_SPEED = MECANUM_STRAFE_CAP
 # 【一旦有横移分量，总速度的上限】。实测扫描（见 command_velocity 里的表）
 # 显示斜向平移在 0.25 以上就开始按不同比例砍两个分量，运动方向随之偏 7~21°，
 # 越走越歪。0.25 以内方向偏差 <1°。这是全向模式的工作速度。
-HOLONOMIC_SPEED_CAP = 0.25
+HOLONOMIC_SPEED_CAP = float(os.environ.get("HOLO_CAP", "0.25"))
 # 切换半径：离目标点还有多远时从"转车头直行"切到"全向平移"。
 # 直行 0.50 比全向 0.25 快一倍，所以长腿一定要用直行；
 # 但末端 0.35 m 内改用全向，可以在不动车头的前提下把横向误差修掉，
@@ -186,7 +186,7 @@ INTAKE_RECOVER_LATERAL = 0.16
 # 这个数不能凭"看着紧一点更安全"来定 —— 它有物理下界。取 250 mm：
 # 高于正常行程 170 mm 有余量，又比 350 mm 少推 100 mm 的无效行程。
 # （收纳段那 600 mm 漂移是另一回事，已经用"无进展就停 + 位移上限 80 mm"根治。）
-INTAKE_BULLDOZE_LIMIT = 0.25
+INTAKE_BULLDOZE_LIMIT = float(os.environ.get("BULLDOZE_LIMIT", "0.25"))
 INTAKE_LIFT_MIN = 0.0015        # m，进入扫掠圈后物块至少要被抬起 1.5 mm
 # 30 s：单项探针实测红块从接触到完全入舱要 25 s，12 s 会把本来能成的一局判死
 # —— 上一局 target_0 就是被这条保护误杀的（"程序半途中止"的直接原因）。
@@ -655,7 +655,21 @@ _yaw_integral = 0.0
 _drive_closed_loop = os.environ.get("DRIVE_OPEN_LOOP", "") != "1"
 # 边界保护开关。drivecal 标定要把车摆到指定位置做恒速段，自己管边界，
 # 让保护介入会把标定段的速度削掉，量出来的效率就不是物理效率了。
-_boundary_guard_on = True
+_boundary_guard_on = os.environ.get("BOUNDARY_OFF", "") != "1"
+# 【每次开跑先把生效的可调量打出来】。这是本项目最贵的一课：
+# set_scoop_lip.py 因为正则写死宽度静默失效过一整轮，四个不同前缘跑出
+# 字节完全相同的结果；LinearMotor 改了 maxPosition 没改 maxStop，三次运行
+# 也是一模一样。二分实验最怕的就是"我以为改了、其实没改"，
+# 那会把"这一项没被测到"误读成"这一项无关"。
+print("TUNABLES "
+      f"lin={MAX_LINEAR_SPEED:.3f} ang={MAX_ANGULAR_SPEED:.3f} "
+      f"strafe_cap={MECANUM_STRAFE_CAP:.3f} holo_cap={HOLONOMIC_SPEED_CAP:.3f} "
+      f"bulldoze={INTAKE_BULLDOZE_LIMIT:.3f} "
+      f"boundary={'on' if _boundary_guard_on else 'OFF'} "
+      f"closed_loop={'on' if _drive_closed_loop else 'OFF'} "
+      f"intake_yaw={os.environ.get('INTAKE_YAW_GAIN', '1.5')} "
+      f"arm_tol={os.environ.get('SERVO_ARM_TOL', '0.03')} "
+      f"stow_adv={INTAKE_STOW_ADVANCE_MAX:.3f} dyn={INTAKE_DYN_MODE}", flush=True)
 
 
 _roller_angle_prev = 0.0
@@ -788,7 +802,7 @@ def intake_drive(forward: float, lateral: float, kind: str = "red",
     # 这个错误在偏航上限还是 0.60 的时候被限幅盖住了一半，我把上限提到 1.20、
     # 又加了陀螺闭环之后，错误指令被【更忠实地执行】，一次就把整局跑崩。
     # 教训：提高执行精度会把原本被限幅掩盖的控制律错误直接暴露出来。
-    yaw = clamp(1.5 * approach_heading_error, -MAX_ANGULAR_SPEED, MAX_ANGULAR_SPEED)
+    yaw = clamp(float(os.environ.get("INTAKE_YAW_GAIN", "1.5")) * approach_heading_error, -MAX_ANGULAR_SPEED, MAX_ANGULAR_SPEED)
     if forward > INTAKE_ENGAGE_FORWARD:
         servo_clear()
         return INTAKE_CREEP_FAR, yaw, strafe
