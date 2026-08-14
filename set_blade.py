@@ -29,21 +29,51 @@ WORLD = Path(__file__).with_name("worlds") / "collection_route_study.wbt"
 TIP = 0.040                     # 叶尖半径，固定
 
 
-def solid_body(inner_mm: float) -> tuple[str, float]:
+def solid_body(inner_mm: float) -> tuple:
+    """实心拨板 + 【连接腹板】。
+
+    【为什么必须有腹板】：拨板内半径 20、轮毂半径只有 8 —— 中间 12 mm 是空的，
+    板悬在半空、和轮毂没有任何连接。物理上不成立，实机也造不出来。
+    原来的 V 形版本有两根辐条（z=±55）干的就是这件事，我做"实心"时
+    把辐条删掉了却没补连接，等于把叶片做成了悬浮件。
+
+    现在：拨板（inner~40，满宽 140）+ 腹板（轮毂表面 8~inner，满宽 140，薄一点），
+    两者同属一个 Solid，是一整块刚体，从轮毂表面一直长到叶尖。
+    """
     ri = inner_mm / 1000.0
-    span = TIP - ri                       # 径向厚度
-    mid = (TIP + ri) / 2.0                # 中心半径
+    hub = 0.008                       # 轮毂外表面
+    span = TIP - ri                   # 拨板径向厚度
+    web = max(ri - hub, 0.0)          # 腹板径向厚度
+    mid = (TIP + ri) / 2.0            # 拨板中心半径
+    web_mid = (ri + hub) / 2.0        # 腹板中心半径
     m = 0.014
     ix = m * (span ** 2 + 0.140 ** 2) / 12.0
     iy = m * (0.005 ** 2 + 0.140 ** 2) / 12.0
     iz = max(m * (0.005 ** 2 + span ** 2) / 12.0, 2.0e-6)
     box = f"Box {{ size 0.005 {span:.3f} 0.140 }}"
+    # 腹板：薄 3 mm，位置在拨板【内侧】。Solid 原点在拨板中心，
+    # 所以腹板相对原点的偏移是 +(mid - web_mid)（朝轮毂方向为 +y）。
+    web_off = mid - web_mid
+    webbox = f"Box {{ size 0.003 {web:.3f} 0.140 }}"
+    web_vis = ""
+    web_col = ""
+    if web > 0.0005:
+        web_vis = (f"""
+                Pose {{ translation 0 {web_off:.4f} 0 children [ Shape {{
+                  appearance PBRAppearance {{ baseColor 0.08 0.34 0.72 roughness 0.7 }}
+                  geometry {webbox} }} ] }}""")
+        web_col = (f"""
+                  Pose {{ translation 0 {web_off:.4f} 0 children [ {webbox} ] }}""")
     body = f"""              children [
                 Pose {{ translation 0.0038 0 0 children [ Shape {{
                   appearance PBRAppearance {{ baseColor 0.08 0.34 0.72 roughness 0.7 }}
-                  geometry {box} }} ] }}
+                  geometry {box} }} ] }}{web_vis}
               ]
-              boundingObject {box}
+              boundingObject Group {{
+                children [
+                  Pose {{ translation 0.0038 0 0 children [ {box} ] }}{web_col}
+                ]
+              }}
               physics Physics {{
                 density -1
                 mass 0.014
@@ -109,7 +139,7 @@ def main() -> None:
     back = WORLD.read_text(encoding="utf-8")
     if want == "solid":
         span = (40.0 - inner) / 1000.0
-        ok = f"Box {{ size 0.005 {span:.3f} 0.140 }}" in back
+        ok = f"Box {{ size 0.005 {span:.3f} 0.140 }}" in back and "0.003 0.012 0.140" in back
     else:
         ok = "0.004 0.019 0.006" in back
     if not ok:

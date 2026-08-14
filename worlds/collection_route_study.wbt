@@ -574,8 +574,16 @@ DEF ROUTE_ROBOT Robot {
                 Pose { translation 0.0038 0 0 children [ Shape {
                   appearance PBRAppearance { baseColor 0.08 0.34 0.72 roughness 0.7 }
                   geometry Box { size 0.005 0.020 0.140 } } ] }
+                Pose { translation 0 0.0160 0 children [ Shape {
+                  appearance PBRAppearance { baseColor 0.08 0.34 0.72 roughness 0.7 }
+                  geometry Box { size 0.003 0.012 0.140 } } ] }
               ]
-              boundingObject Box { size 0.005 0.020 0.140 }
+              boundingObject Group {
+                children [
+                  Pose { translation 0.0038 0 0 children [ Box { size 0.005 0.020 0.140 } ] }
+                  Pose { translation 0 0.0160 0 children [ Box { size 0.003 0.012 0.140 } ] }
+                ]
+              }
               physics Physics {
                 density -1
                 mass 0.014
