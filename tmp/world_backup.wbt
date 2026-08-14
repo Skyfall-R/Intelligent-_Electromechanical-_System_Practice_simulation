@@ -1,0 +1,634 @@
+#VRML_SIM R2025a utf8
+
+WorldInfo {
+  # 25 mm 物块在 12 ms 步长下每步可移动 2.4 mm，接触求解来不及收敛，是穿模主因。
+  # 4 ms 让最小特征尺寸内至少有 6~10 个求解步；控制器仍按 12 ms 取整数倍运行。
+  basicTimeStep 4
+  coordinateSystem "NUE"
+  defaultDamping Damping { linear 0.02 angular 0.05 }
+  # 关闭自动休眠：仓内静止物块若被 ODE 冻结，推板/相邻物块推它时不会及时唤醒，
+  # 表现为先穿透再突然弹开。物块数量只有十几个，全程保持激活的代价可以接受。
+  physicsDisableTime 0
+  contactProperties [
+    # ---- 轮胎 ----
+    ContactProperties {
+      material1 "wheel"
+      material2 "floor"
+      coulombFriction [ 0.9 ]
+      rollingFriction 0.003 0 0.003
+      bounce 0
+      bounceVelocity 0
+      softCFM 0.00005
+      softERP 0.6
+    }
+    ContactProperties {
+      material1 "wheel"
+      material2 "target"
+      coulombFriction [ 0.6 ]
+      bounce 0
+      bounceVelocity 0
+      softCFM 0.00005
+      softERP 0.5
+    }
+    # ---- 物块 ----
+    # Webots 未匹配到 ContactProperties 的接触对一律走默认值，而默认 bounce=0.5。
+    # 10 g 的小物块按 0.5 恢复系数弹跳，正是"物块被弹飞"的直接原因。
+    ContactProperties {
+      material1 "target"
+      material2 "floor"
+      coulombFriction [ 0.45 ]
+      rollingFriction 0.0005 0 0.0005
+      bounce 0
+      bounceVelocity 0
+      softCFM 0.00005
+      softERP 0.5
+      maxContactJoints 12
+    }
+    ContactProperties {
+      material1 "target"
+      material2 "target"
+      coulombFriction [ 0.35 ]
+      bounce 0
+      bounceVelocity 0
+      softCFM 0.00005
+      softERP 0.5
+      maxContactJoints 12
+    }
+    ContactProperties {
+      material1 "target"
+      material2 "body"
+      coulombFriction [ 0.30 ]
+      bounce 0
+      bounceVelocity 0
+      softCFM 0.00005
+      softERP 0.5
+      maxContactJoints 12
+    }
+    ContactProperties {
+      material1 "target"
+      material2 "ramp"
+      # 【0.30 -> 0.15】这是这一版让物块真正进得去的关键，也是最便宜的一处改动。
+      # 自铲判据：(sinθ + μ_铲·cosθ)/(cosθ - μ_铲·sinθ) < μ_地面
+      # 8.58° 斜坡下，μ_铲=0.30 需要 0.472·mg，而地面只给得起 0.45·mg -> 物块爬不上去，
+      # 只能全靠叶片硬推；叶片是 180° 往复的，推进去多少归位就推出来多少，净值为零。
+      # μ_铲=0.15 时只需 0.308·mg，裕度 46% -> 车往前一顶物块自己就上来了。
+      # 【实机对应：前铲工作面贴一条 PTFE/亚克力，地面胎面保持原样。】
+      # 注意这不是"调参数骗仿真"：改的是一个有明确物理意义、实机上花几块钱就能做到的量，
+      # 而且判据是解析式，不是试出来的。
+      coulombFriction [ 0.15 ]
+      bounce 0
+      bounceVelocity 0
+      softCFM 0.00005
+      softERP 0.5
+      maxContactJoints 12
+    }
+    ContactProperties {
+      material1 "target"
+      material2 "pusher"
+      coulombFriction [ 0.30 ]
+      bounce 0
+      bounceVelocity 0
+      softCFM 0.00005
+      softERP 0.6
+      maxContactJoints 12
+    }
+    ContactProperties {
+      material1 "target"
+      material2 "wall"
+      coulombFriction [ 0.35 ]
+      bounce 0
+      bounceVelocity 0
+      softCFM 0.00005
+      softERP 0.5
+    }
+    # 拨轮叶片是橡胶/硅胶柔性件：高摩擦，且用较软的 CFM 近似叶片弹性变形，
+    # 避免把薄片当成刚性墙、一碰就把物块打飞。
+    ContactProperties {
+      material1 "target"
+      material2 "collector"
+      coulombFriction [ 1.1 ]
+      bounce 0
+      bounceVelocity 0
+      softCFM 0.0008
+      softERP 0.25
+      maxContactJoints 12
+    }
+    # ---- 车体 ----
+    ContactProperties {
+      material1 "body"
+      material2 "floor"
+      coulombFriction [ 0.30 ]
+      bounce 0
+      bounceVelocity 0
+      softCFM 0.00005
+    }
+    ContactProperties {
+      material1 "body"
+      material2 "wall"
+      coulombFriction [ 0.30 ]
+      bounce 0
+      bounceVelocity 0
+      softCFM 0.00005
+    }
+    ContactProperties {
+      material1 "wheel"
+      material2 "wall"
+      coulombFriction [ 0.5 ]
+      bounce 0
+      bounceVelocity 0
+      softCFM 0.00005
+    }
+  ]
+}
+Viewpoint {
+  orientation 1 0 0 -1.5708
+  position 0 4.2 0
+  fieldOfView 0.75
+}
+Background { skyColor [ 0.88 0.91 0.95 ] }
+DirectionalLight { direction -0.5 -1 -0.4 intensity 1.2 }
+
+DEF FLOOR Solid {
+  name "floor"
+  translation 0 -0.015 0
+  contactMaterial "floor"
+  children [ Shape { appearance PBRAppearance { baseColor 0.82 0.82 0.80 roughness 0.8 } geometry Box { size 3 0.03 2 } } ]
+  boundingObject Box { size 3 0.03 2 }
+}
+
+# 目标区不是"油漆"，是【高于地面 4 mm 的实体台面】
+# （算法开发/00-项目背景（新会话必读）.md 第 15 行：300 x 200 mm，高于地面 4 mm）。
+# 物块必须被真正推上这 4 mm 台阶才算送达 —— 这是任务里一个真实难点，
+# 旧代码用 apply_zone_restraint 的弹簧把物块直接摆进网格，等于把它抹掉了。
+# 它同时约束底盘离地间隙：车要能开上/贴上台面，底盘最低点必须高于 4 mm。
+DEF TARGET_ZONE Solid {
+  name "target zone"
+  contactMaterial "floor"
+  translation -1.35 0.002 -0.90
+  children [ Shape { appearance PBRAppearance { baseColor 0.18 0.48 0.72 roughness 0.7 } geometry Box { size 0.30 0.004 0.20 } } ]
+  boundingObject Box { size 0.30 0.004 0.20 }
+}
+
+DEF WALL_N Solid {
+  name "north wall"
+  contactMaterial "wall"
+  translation 0 0.125 1.025
+  children [ Shape { appearance PBRAppearance { baseColor 0.72 0.26 0.76 } geometry Box { size 3.10 0.25 0.05 } } ]
+  boundingObject Box { size 3.10 0.25 0.05 }
+}
+DEF WALL_S Solid {
+  name "south wall"
+  contactMaterial "wall"
+  translation 0 0.125 -1.025
+  children [ Shape { appearance PBRAppearance { baseColor 0.72 0.26 0.76 } geometry Box { size 3.10 0.25 0.05 } } ]
+  boundingObject Box { size 3.10 0.25 0.05 }
+}
+DEF WALL_E Solid {
+  name "east wall"
+  contactMaterial "wall"
+  translation 1.525 0.125 0
+  children [ Shape { appearance PBRAppearance { baseColor 0.72 0.26 0.76 } geometry Box { size 0.05 0.25 2.10 } } ]
+  boundingObject Box { size 0.05 0.25 2.10 }
+}
+DEF WALL_W Solid {
+  name "west wall"
+  contactMaterial "wall"
+  translation -1.525 0.125 0
+  children [ Shape { appearance PBRAppearance { baseColor 0.72 0.26 0.76 } geometry Box { size 0.05 0.25 2.10 } } ]
+  boundingObject Box { size 0.05 0.25 2.10 }
+}
+
+DEF ROUTE_ROBOT Robot {
+  # 世界 Y 轴竖直向上；局部 X 为车头；局部 Z 为车宽和轮轴方向。
+  # 机器人原点位于轮轴高度，65 mm 轮径的最低点正好落在地面 y=0。
+  translation -0.98 0.0325 -0.48
+  rotation 0 1 0 -0.785398
+  name "route robot"
+  contactMaterial "body"
+  supervisor TRUE
+  controller "route_supervisor"
+  # 第 4 个参数是 capacity =「装满几个就去卸一次」。写死的 4 就是"收四个跑一趟"的
+  # 真凶 —— 双击 .bat 跑时不经过 run_headless.ps1，控制器默认值根本用不上。
+  # 第 5 个参数是覆盖搜索行距。写死的 1.0 m 太粗，10 个物块只发现得了 6 个
+  # （detection 半径 1.10 m，行距 1.0 时相邻两行之间仍有盲带）。0.8 能发现全部 10 个。
+  controllerArgs [ "adaptive_batch" "0" "10" "999" "0.8" "route" ]
+  children [
+    # ================= 车体前端：按《新构型数值表》重建 =================
+    # 之前这一段是按我自己的理解搭的（降过仓底板、加过铰接舌板），与你们的 CAD 冲突。
+    # 现在一律以数值表为准，每行标出表里的原始值。
+
+    # 底板：上表面离地 12.5 mm（表：底板上表面离地 12.5，Y=18.2）。
+    # 板厚 2 mm => 板底离地 10.5 mm > 目标区台面 4 mm，能开上台面。
+    # 宽度 280 mm：轮距 310、轮宽 30 => 轮内侧面在 ±140 mm。
+    # 之前只建了 220 mm，边缘在 ±110，和轮子之间空了 30 mm —— 看起来轮子是悬空的。
+    #
+    # 【后低前高】（用户手绘图3）：仓口顶面离地 12.5 mm、尾部顶面离地 8 mm，坡度 0.92°。
+    # 坡度只能做这么小 —— 再陡尾部板底就低于 4 mm 的目标区台面、开不上去了。
+    # 注意：物块靠重力自己滑到最里面需要坡度 > atan(0.30) = 16.7°，几何上做不到。
+    # 这个小坡的实际作用是【物块要往前滑得先爬坡】，配合仓口的叶片挡住就够了。
+    Transform {
+      translation -0.04925 -0.02325 0
+      rotation 0 0 1 0.01599
+      children [ Shape { appearance PBRAppearance { baseColor 0.72 0.76 0.80 roughness 0.70 } geometry Box { size 0.28154 0.002 0.280 } } ]
+    }
+    # 车厢侧板：内宽 90 mm、箱宽 94 mm（表）=> 板厚 2 mm、内壁 ±45 mm；
+    # 顶面离地 96.5 mm（表）=> 局部 +0.064。
+    Transform {
+      translation -0.04925 0.022 -0.071
+      children [ Shape { appearance PBRAppearance { baseColor 0.85 0.88 0.92 transparency 0.55 roughness 0.4 } geometry Box { size 0.2815 0.084 0.002 } } ]
+    }
+    Transform {
+      translation -0.04925 0.022 0.071
+      children [ Shape { appearance PBRAppearance { baseColor 0.85 0.88 0.92 transparency 0.55 roughness 0.4 } geometry Box { size 0.2815 0.084 0.002 } } ]
+    }
+    # 车厢顶板（表：顶板上表面 Y=102.2，车厢顶面离地 96.5 mm）。
+    # 做成透明的，方便俯视直接数仓里有几个物块。真实件当然是不透明的，
+    # 这只是仿真里的观察便利，不影响碰撞（碰撞体在 boundingObject 里照常存在）。
+    Transform {
+      translation -0.04925 0.0625 0
+      children [ Shape { appearance PBRAppearance { baseColor 0.75 0.85 0.95 transparency 0.72 roughness 0.3 metalness 0 } geometry Box { size 0.2815 0.003 0.144 } } ]
+    }
+    # 尾部挡板
+    Transform {
+      translation -0.1875 0.022 0
+      children [ Shape { appearance PBRAppearance { baseColor 0.86 0.88 0.90 roughness 0.65 } geometry Box { size 0.005 0.084 0.140 } } ]
+    }
+    # ---- 前铲（原 推铲.SLDPRT 46 mm，这里【加长到 95 mm】）----
+    # 为什么必须加长：46 mm 前铲的倾角是 8.6°，自铲判据要求 < 7.5°，
+    # 也就是【物块靠车体推进自己爬不上去】，只能全靠叶片硬推。
+    # 而叶片是 180° 往复的：下扇把物块往里带 4.9 mm、抬起 4.2 mm，
+    # 归位又原样推回去，净值精确为零（fast_red.log 逐帧可见，周期性重复）。
+    # 单叶对称往复没有棘轮效应，这一条调参数救不了。
+    # 加长到 95 mm 后倾角 6.60°，自铲需 0.431·mg < 地面能给的 0.45·mg ——
+    # 物块被车体推着自己爬上斜坡，叶片退回它本来的角色：挡住别让它跑掉、
+    # 顺带往里带一把。
+    # 【对应到你们 CAD：推铲要从 46 mm 加长到 ~95 mm，前缘 X 从 319.9 到 368.5，
+    #   前缘离地从 0 改成 1.5 mm（碰撞体前下角 0.3 mm）。】
+    # 图 N3a 的标注原话："前铲：前缘贴地（离地 0 mm），把物品刮上斜坡"。
+    # 这才是"车体前沿让物块进舱"的真实结构 —— 原 .wbt 里整个没有建，
+    # 所以物块永远上不了 12.5 mm 的仓口台阶，只能靠控制器的力场托进去。
+    # 表里写"前缘贴地 0 mm"。仿真里取【离地 5.5 mm】，这个数由两条约束夹出来：
+    #   下限：碰撞体前下角必须高于 4 mm 的目标区台面，否则车开不上台面卸料
+    #         （实测 2 mm 前缘时在 dock_approach 被台面顶住、超时中止）；
+    #   上限：前缘越高物块越难爬上来（5.5 mm 是 25 mm 物块高度的 22%）。
+    #   —— 这个取舍需要你们在 CAD 上确认：要么前缘抬到 5 mm 以上，
+    #      要么给前铲加抬升机构，要么改成不开上台面、贴边推。
+    # 上一版取 3.5 mm，物块爬不上去 —— 实测整局在第二次进料卡死、60 s 超时中止。
+    # 碰撞体拆成【前薄后厚两段楔形】，前段只有 1.2 mm 厚，前缘才压得到 2 mm。
+    #
+    # 长度保持数值表的 46.4 mm（前缘 X=319.9）。试过加长到 80 mm 把倾角降到临界值
+    # 7.5°（见 check_intake_geometry.py 的 C10），红块确实更进一步（局部 0.114→0.106），
+    # 但黄柱反而退回地面。机构尺寸不该靠反复试参数定 —— 这一步交给 CAD 决策。
+    # ---- 前铲（建模/推车/推铲.SLDPRT，表：推铲 X 273.5~319.9）----
+    # 前缘高度用 set_scoop_lip.py 改，别手改（要同时改倾角/长度/三块几何的位姿）。
+    Transform {
+      translation 0.107125 -0.023994 0
+      rotation 0 0 1 -0.14973
+      children [ Shape { appearance PBRAppearance { baseColor 0.30 0.55 0.40 roughness 0.6 } geometry Box { size 0.046925 0.001 0.140 } } ]
+    }
+    # ---- 前端两根支架（支柱1.SLDPRT + 推铲侧板.SLDPRT）----
+    # 这是防止物块从侧面跑出去的关键结构，不是装饰。
+    # 我在 CAD 重建那一轮把它们换成了 1 mm 的薄侧板，等于把这个功能删掉了。
+    # 现在恢复成原来的尺寸：X 0.10~0.19、内壁 ±45 mm（与 90 mm 进料口齐）、
+    # 离地 6~43 mm —— 下沿 6 mm 高于 4 mm 目标区台面，上沿 43 mm 高于物块顶面。
+    Transform {
+      translation 0.145 -0.008 -0.0825
+      children [ Shape { appearance PBRAppearance { baseColor 0.20 0.72 0.38 roughness 0.7 } geometry Box { size 0.090 0.037 0.025 } } ]
+    }
+    Transform {
+      translation 0.145 -0.008 0.0825
+      children [ Shape { appearance PBRAppearance { baseColor 0.20 0.72 0.38 roughness 0.7 } geometry Box { size 0.090 0.037 0.025 } } ]
+    }
+    # ---- 横轴拨轮（扇叶.SLDPRT）----
+    # 【第 N 轮重做：加了 C17"扫掠圆不得切入前铲上表面"】
+    # 画剖面时发现旧尺寸(0.135, 离地54.5, R52)的扫掠圆在 x=112~138 这一段
+    # 从前铲上表面【下面】穿过去，最深 2.9 mm。仿真里同一 Robot 内不自碰撞所以
+    # 跑不出来，实机上两个零件会打架；也正是"拨轮把物块拨进仓时动力学很奇怪"的来源 ——
+    # 叶片在这一段本该沿斜面推物块，实际穿到斜面下方，物块中途被放掉。
+    # 加上 C17 重扫，可行解 183 组，取一次行程送达裕度最大的一组：
+    #   轴心 (0.150, 离地 44.5)  叶片 R=40
+    # 拨轮【前移 15 mm、降低 10 mm、叶片缩小 12 mm】，扫掠圆离前铲最近 4.1 mm。
+    # 顺带：R 变小后同样叶尖力所需扭矩降到 0.281 N·m，小舵机 4:1 只用 45%。
+    # 旧注释保留在下面（原尺寸是 10935 组扫描的结果，但那次没有 C17）：
+    # 在 111 组可行解里取【离你们 CAD 最近且保住前铲 X=319.9】的那一组：
+    #   轴心 (0.135, 0.022)  离地 54.5 mm    叶片 R = 52 mm
+    # 依据是新加的 C13：物块可能是 45° 斜着的，25 mm 方块最前点是中心 +17.7 mm；
+    # 它先被前铲前缘挡住，此时最前点在 0.1654。叶尖必须在这个 x 之前
+    # 就降到物块顶面以下，否则一定骑到顶面上、把物块往地上压。
+    # 上一版 (0.1304, 0.0175, R48) 的这个交点是 0.1714，只比 0.1654 多 6 mm，
+    # 被柔性拨片的挠曲吃掉 —— 实测接触点日志里清清楚楚打在 y=0.025 的物块顶面。
+    # 新的交点 0.1778，留 12.4 mm。
+    HingeJoint {
+      jointParameters HingeJointParameters {
+        axis 0 0 1
+        anchor 0.150 0.012 0
+        dampingConstant 0.0002
+      }
+      device [
+        # 几何理顺后扭矩回到可信量级：0.12 N·m 在 39 mm 半径上约 3 N，
+        # 对 10 g 物块（重力 0.098 N）有足够裕度又不至于打飞。
+        # 实机是舵机：0~180° 位置控制，靠"下扇一次 / 归位一次"完成一次进货。
+        # 行程限位就按真实舵机卡死：+-92.8°，超出范围的指令根本发不出去。
+        # 【零位 = 叶片朝下】，所以这 180° 是"前水平 -> 正下 -> 后水平"，
+        # 中点朝下。第一版我把行程定成"正上 -> 正下"，只扫了前半圈，
+        # 叶片在最低点就停了，根本没进仓口 —— 实测物块 11 s 纹丝不动。
+        # acceleration 必须给：默认无限加速度会在起步瞬间给柔性拨片一个
+        # 1500 rad/s^2 的冲击，拨片直接折过去，扫过物块也碰不到。
+        # 【真往复 0 -> -180 -> 0，不过顶】。用户明确：舵机结构不允许转到上面去。
+        # 之前我用单向轴承让轴单向连续转，回程从上方绕过 —— 违反了这条约束，改回来。
+        # 现在靠几何保证回程不带出物块：去程把物块送到 x=0.111（叶片最深可及点），
+        # 物块后脸退到 0.086，而回程叶片最深也只到 0.111，差 25~30 mm 够不着。
+        # 位置限位 ±92.8° 写死在电机上，超范围的指令根本发不出去。
+        # 旧的单向轴承说明保留在下面备查：
+        #   舵机只能 0~180°，如果轴刚性连着，归位行程一定反向扫过物块。
+        #   实测下扇往里带 4.9 mm、归位原样推出 4.9 mm，净值精确为零，
+        #   调任何参数都救不了（fast_red.log 里周期性重复得一模一样）。
+        #   加单向轴承之后，舵机来回摆，轴只朝一个方向走 180°/次 ——
+        #   一半行程从下方扒料，一半行程从上方空回，永远不反着扫物块。
+        #   实机就是一颗几块钱的单向轴承 / 棘轮，不用加电机。
+        # 所以这里去掉位置限位：轴是单向连续的，舵机的 0~180° 在轴承之后。
+        # 【小舵机 1.6 kg·cm + 3:1 减速】。
+        # 实测（不设限跑一局）拨轮真实需求：>200 mN·m 累计 17.7 s、>250 mN·m 5.5 s、
+        # 峰值 366 mN·m。小舵机裸用只有 157 mN·m，20.6 s 都在饱和堵转 —— 干不动。
+        # 3:1 减速后输出 471 mN·m，覆盖峰值还有 1.3 倍裕度。
+        # 代价：舵机一次 180° 摆动只让拨轮转 60°，配合单向轴承要摆 3 次才走完半圈；
+        # 速度也降到 2.9 rad/s，仍高于扒料所需的 1.5 rad/s。
+        RotationalMotor { name "intake roller motor" maxVelocity 3.0 acceleration 40 maxTorque 0.628 minPosition -1.62 maxPosition 1.62 }
+        PositionSensor { name "intake roller sensor" }
+      ]
+      endPoint DEF INTAKE_ROLLER Solid {
+        translation 0.150 0.012 0
+        name "intake roller"
+        contactMaterial "collector"
+        children [
+          Shape {
+            appearance PBRAppearance { baseColor 0.10 0.40 0.82 roughness 0.6 }
+            geometry Cylinder { height 0.140 radius 0.008 subdivision 16 }
+          }
+          # 【轴心抬到离地 50、轮毂缩到 R6】：翻起来的圆柱顶部到 36.2 mm，
+          # 原来轮毂下沿正好在 36.5 mm —— 只差 0.3 mm，圆柱一翻起来就顶死在轮毂上，
+          # 接触点 (+0.144, 0.039) 就是它。现在轮毂下沿 44 mm，让出 7.8 mm。
+          # 单片柔性拨片 + 外缘 V 形拨板（实测跑通的版本：红块 5.3 s、黄柱 5.1 s）
+          # 【为什么不是 FRC 那种柔顺多片辊】见 进料机构几何分析.md 第二十六节：
+          # 方向是对的，但 180° 舵机只有一次通过，弹簧刚度窗口极窄 ——
+          # 0.020 太软拨片折到限位从物块上翻过去、0.045 太硬又楔死，我没找到中间值。
+          # FRC 的柔顺辊是【连续旋转】的，靠反复啮合弥补单次打滑，这一点我们做不到。
+          HingeJoint {
+            jointParameters HingeJointParameters {
+              axis 0 0 1
+              anchor 0.000000 -0.008000 0
+              springConstant 0.12
+              dampingConstant 0.006
+            }
+            endPoint Solid {
+              translation 0.000000 -0.033000 0
+              rotation 0 0 1 0.0000
+              name "intake blade 0"
+              contactMaterial "collector"
+              children [
+                Pose { translation 0.0038 0 -0.035 rotation 0 1 0 -0.11 children [ Shape {
+                  appearance PBRAppearance { baseColor 0.08 0.34 0.72 roughness 0.7 }
+                  geometry Box { size 0.005 0.014 0.072 } } ] }
+                Pose { translation 0.0038 0 0.035 rotation 0 1 0 0.11 children [ Shape {
+                  appearance PBRAppearance { baseColor 0.08 0.34 0.72 roughness 0.7 }
+                  geometry Box { size 0.005 0.014 0.072 } } ] }
+                Pose { translation 0 0.0165 -0.055 children [ Shape {
+                  appearance PBRAppearance { baseColor 0.08 0.34 0.72 roughness 0.7 }
+                  geometry Box { size 0.004 0.019 0.006 } } ] }
+                Pose { translation 0 0.0165 0.055 children [ Shape {
+                  appearance PBRAppearance { baseColor 0.08 0.34 0.72 roughness 0.7 }
+                  geometry Box { size 0.004 0.019 0.006 } } ] }
+              ]
+              boundingObject Group {
+                children [
+                  Pose { translation 0.0038 0 -0.035 rotation 0 1 0 -0.11 children [ Box { size 0.005 0.014 0.072 } ] }
+                  Pose { translation 0.0038 0 0.035 rotation 0 1 0 0.11 children [ Box { size 0.005 0.014 0.072 } ] }
+                  Pose { translation 0 0.0165 -0.055 children [ Box { size 0.004 0.019 0.006 } ] }
+                  Pose { translation 0 0.0165 0.055 children [ Box { size 0.004 0.019 0.006 } ] }
+                ]
+              }
+              physics Physics {
+                density -1
+                mass 0.014
+                centerOfMass [ 0 0 0 ]
+                inertiaMatrix [ 0.0000240 0.0000230 0.0000030, 0 0 0 ]
+              }
+            }
+          }
+        ]
+        boundingObject Cylinder { height 0.140 radius 0.008 subdivision 10 }
+        # 轮毂是 Ø16 x 90 mm 的细长圆柱，几何惯量 Izz 比 Ixx/Iyy 小两个量级，
+        # Webots 会判为"轻而细长"。显式给一个正则化后的惯量张量。
+        physics Physics {
+          density -1
+          mass 0.030
+          centerOfMass [ 0 0 0 ]
+          inertiaMatrix [ 0.0000210 0.0000210 0.0000060, 0 0 0 ]
+          damping Damping { linear 0 angular 0.02 }
+        }
+      }
+    }
+    DEF CAPTURE_ZONE_VISUAL Transform {
+      translation 0.078 -0.0175 0
+      children [ Shape { appearance PBRAppearance { baseColor 0.10 0.95 0.28 emissiveColor 0.03 0.30 0.06 transparency 0.55 roughness 0.6 } geometry Box { size 0.016 0.003 0.088 } } ]
+    }
+    # 原方案折线相机支架：底座、立柱、斜撑、顶梁和倾斜相机座。
+    Transform {
+      translation 0.025 0.071 0
+      children [ Shape { appearance PBRAppearance { baseColor 0.55 0.16 0.62 roughness 0.6 } geometry Box { size 0.060 0.012 0.018 } } ]
+    }
+    Transform {
+      translation 0.055 0.126 0
+      children [ Shape { appearance PBRAppearance { baseColor 0.55 0.16 0.62 roughness 0.6 } geometry Box { size 0.012 0.104 0.018 } } ]
+    }
+    Transform {
+      translation 0.078 0.193 0
+      rotation 0 0 1 -0.945
+      children [ Shape { appearance PBRAppearance { baseColor 0.55 0.16 0.62 roughness 0.6 } geometry Box { size 0.012 0.056 0.018 } } ]
+    }
+    Transform {
+      translation 0.1225 0.210 0
+      children [ Shape { appearance PBRAppearance { baseColor 0.55 0.16 0.62 roughness 0.6 } geometry Box { size 0.045 0.012 0.018 } } ]
+    }
+    Transform {
+      translation 0.148 0.202 0
+      rotation 0 0 1 -0.611
+      children [ Shape { appearance PBRAppearance { baseColor 0.10 0.10 0.12 roughness 0.45 } geometry Box { size 0.045 0.010 0.036 } } ]
+    }
+
+    # ---- 卸料推板（对应 建模/推车/推铲.SLDPRT）----
+    # 原来是一个无质量、无碰撞体的 Solid，控制器直接改它的 translation 让它"瞬移"。
+    # 运动学瞬移的物体在 ODE 里不参与连续碰撞检测：它先穿进物块，下一步求解器再用
+    # 极大的分离冲量把物块弹开 —— 这就是"卸料时炸开"。
+    # 改成真实 SliderJoint + LinearMotor 后，推板有质量、有碰撞体，物块之间才会真正
+    # 互相挤压、排队、翻滚。
+    SliderJoint {
+      jointParameters JointParameters {
+        axis 1 0 0
+        minStop -0.002
+        maxStop 0.250
+        dampingConstant 0.8
+      }
+      device [
+        LinearMotor {
+          name "storage pusher motor"
+          maxVelocity 0.25
+          maxForce 40
+          minPosition 0
+          maxPosition 0.245
+        }
+        PositionSensor { name "storage pusher sensor" }
+      ]
+      endPoint DEF STORAGE_PUSHER Solid {
+        translation -0.166 0.00775 0
+        name "storage pusher"
+        contactMaterial "pusher"
+        children [ Shape { appearance PBRAppearance { baseColor 0.94 0.45 0.10 roughness 0.65 } geometry Box { size 0.008 0.0645 0.134 } } ]
+        boundingObject Box { size 0.008 0.0645 0.134 }
+        physics Physics { density -1 mass 0.06 }
+      }
+    }
+
+    # Webots Cylinder 的固有轴沿 Z，正好与车辆横向轮轴一致，无需额外旋转。
+    HingeJoint {
+      jointParameters HingeJointParameters {
+        axis 0 0 1
+        anchor 0.0211 0 -0.155
+        dampingConstant 0.02
+        staticFriction 0.01
+      }
+      device [
+        RotationalMotor { name "front right wheel motor" maxVelocity 28 maxTorque 0.50 }
+        PositionSensor { name "front right wheel sensor" }
+      ]
+      endPoint DEF FRONT_RIGHT_WHEEL Solid {
+        translation 0.0211 0 -0.155
+        name "front right wheel"
+        contactMaterial "wheel"
+        children [
+          Pose {
+            children [ Shape { appearance PBRAppearance { baseColor 0.06 0.06 0.07 roughness 1 } geometry Cylinder { height 0.030 radius 0.0325 subdivision 24 } } ]
+          }
+        ]
+        boundingObject Pose {
+          children [ Shape { geometry Cylinder { height 0.030 radius 0.0325 subdivision 16 } } ]
+        }
+        physics Physics { density -1 mass 0.12 }
+      }
+    }
+    HingeJoint {
+      jointParameters HingeJointParameters {
+        axis 0 0 1
+        anchor -0.0889 0 -0.155
+        dampingConstant 0.02
+        staticFriction 0.01
+      }
+      device [
+        RotationalMotor { name "rear right wheel motor" maxVelocity 28 maxTorque 0.50 }
+        PositionSensor { name "rear right wheel sensor" }
+      ]
+      endPoint DEF REAR_RIGHT_WHEEL Solid {
+        translation -0.0889 0 -0.155
+        name "rear right wheel"
+        contactMaterial "wheel"
+        children [
+          Pose {
+            children [ Shape { appearance PBRAppearance { baseColor 0.06 0.06 0.07 roughness 1 } geometry Cylinder { height 0.030 radius 0.0325 subdivision 24 } } ]
+          }
+        ]
+        boundingObject Pose {
+          children [ Shape { geometry Cylinder { height 0.030 radius 0.0325 subdivision 16 } } ]
+        }
+        physics Physics { density -1 mass 0.12 }
+      }
+    }
+    HingeJoint {
+      jointParameters HingeJointParameters {
+        axis 0 0 1
+        anchor 0.0211 0 0.155
+        dampingConstant 0.02
+        staticFriction 0.01
+      }
+      device [
+        RotationalMotor { name "front left wheel motor" maxVelocity 28 maxTorque 0.50 }
+        PositionSensor { name "front left wheel sensor" }
+      ]
+      endPoint DEF FRONT_LEFT_WHEEL Solid {
+        translation 0.0211 0 0.155
+        name "front left wheel"
+        contactMaterial "wheel"
+        children [
+          Pose {
+            children [ Shape { appearance PBRAppearance { baseColor 0.06 0.06 0.07 roughness 1 } geometry Cylinder { height 0.030 radius 0.0325 subdivision 24 } } ]
+          }
+        ]
+        boundingObject Pose {
+          children [ Shape { geometry Cylinder { height 0.030 radius 0.0325 subdivision 16 } } ]
+        }
+        physics Physics { density -1 mass 0.12 }
+      }
+    }
+    HingeJoint {
+      jointParameters HingeJointParameters {
+        axis 0 0 1
+        anchor -0.0889 0 0.155
+        dampingConstant 0.02
+        staticFriction 0.01
+      }
+      device [
+        RotationalMotor { name "rear left wheel motor" maxVelocity 28 maxTorque 0.50 }
+        PositionSensor { name "rear left wheel sensor" }
+      ]
+      endPoint DEF REAR_LEFT_WHEEL Solid {
+        translation -0.0889 0 0.155
+        name "rear left wheel"
+        contactMaterial "wheel"
+        children [
+          Pose {
+            children [ Shape { appearance PBRAppearance { baseColor 0.06 0.06 0.07 roughness 1 } geometry Cylinder { height 0.030 radius 0.0325 subdivision 24 } } ]
+          }
+        ]
+        boundingObject Pose {
+          children [ Shape { geometry Cylinder { height 0.030 radius 0.0325 subdivision 16 } } ]
+        }
+        physics Physics { density -1 mass 0.12 }
+      }
+    }
+  ]
+  boundingObject Group {
+    # ⚠ 这里的板厚【故意比视觉件厚】。视觉件按真实钣金厚度（1~3 mm）画，
+    # 但 ODE 对很薄的 Box 碰撞体条件数极差，会反复报
+    # "physics step could not be computed correctly" —— 求解失败的那一步约束力
+    # 会被丢掉，表现就是车突然没劲、程序卡住。
+    # 加厚只往【背离物块的一侧】长，朝向物块的那个面位置一点没变，接触几何不受影响。
+    children [
+      # 底板：顶面仍在 -0.020（离地 12.5 mm），往下加厚到 6 mm，
+      # 板底 -0.026（离地 6.5 mm）仍高于 4 mm 目标区台面。
+      Pose { translation -0.04925 -0.02525 0 rotation 0 0 1 0.01599 children [ Box { size 0.28154 0.006 0.280 } ] }
+      # 侧板：内壁仍在 ±0.045，往外加厚到 8 mm
+      Pose { translation -0.04925 0.022 -0.049 children [ Box { size 0.2815 0.084 0.008 } ] }
+      Pose { translation -0.04925 0.022 0.049 children [ Box { size 0.2815 0.084 0.008 } ] }
+      # 顶板
+      Pose { translation -0.04925 0.0625 0 children [ Box { size 0.2815 0.005 0.098 } ] }
+      # 尾部挡板
+      Pose { translation -0.1875 0.022 0 children [ Box { size 0.006 0.084 0.090 } ] }
+      # 前铲：上表面（物块滑过的那一面）位置不变，往下加厚到 4 mm。
+      # 前缘随之从离地 1 mm 抬到 3 mm —— 对 25 mm 物块没有区别，
+      # 但让碰撞体不再是一片 1 mm 的纸。
+      # 前铲拆成两段楔形。整块用一个厚 Box 时，前下角会扎进地面，只能整体抬高，
+      # 结果物块爬不上前缘（实测卡死）。前段做薄让前缘压到离地 2 mm，
+      # 后段做厚保证碰撞体不是一片纸（ODE 对薄板条件数很差）。
+      # 前缘顶面离地 5.5 mm、碰撞体前下角 4.3 mm —— 刚好高于 4 mm 的目标区台面，
+      # 车才能开上台面卸料（实测 2 mm 前缘时车在 dock_approach 被台面顶住超时）。
+      # SCOOP_COLLISION_FRONT
+      Pose { translation 0.120310 -0.026085 0 rotation 0 0 1 -0.14973 children [ Shape { geometry Box { size 0.020226 0.0012 0.140 } } ] }
+      # SCOOP_COLLISION_REAR
+      Pose { translation 0.096939 -0.023722 0 rotation 0 0 1 -0.14973 children [ Shape { geometry Box { size 0.026699 0.0035 0.140 } } ] }
+      # 前铲侧板：内壁仍在 ±0.0455，往外加厚
+      # 前端两根支架：挡住物块从侧面跑出去。下沿 -0.0265（离地 6 mm）高于 4 mm 台面。
+      Pose { translation 0.145 -0.008 -0.0825 children [ Box { size 0.090 0.037 0.025 } ] }
+      Pose { translation 0.145 -0.008 0.0825 children [ Box { size 0.090 0.037 0.025 } ] }
+    ]
+  }
+  physics Physics { density -1 mass 3.02 centerOfMass [ -0.03 0.035 0 ] }
+}

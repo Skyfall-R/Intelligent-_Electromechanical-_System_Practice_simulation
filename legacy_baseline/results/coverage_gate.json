@@ -1,0 +1,122 @@
+[
+  {
+    "sensor_range_m": 0.8,
+    "row_pitch_m": 0.6,
+    "scenes": 1000,
+    "targets_per_scene": 14,
+    "target_detection_rate": 0.9998571428571429,
+    "complete_scene_rate": 0.998
+  },
+  {
+    "sensor_range_m": 0.8,
+    "row_pitch_m": 0.7,
+    "scenes": 1000,
+    "targets_per_scene": 14,
+    "target_detection_rate": 0.9965714285714286,
+    "complete_scene_rate": 0.953
+  },
+  {
+    "sensor_range_m": 0.8,
+    "row_pitch_m": 0.8,
+    "scenes": 1000,
+    "targets_per_scene": 14,
+    "target_detection_rate": 0.9939285714285714,
+    "complete_scene_rate": 0.918
+  },
+  {
+    "sensor_range_m": 0.8,
+    "row_pitch_m": 0.9,
+    "scenes": 1000,
+    "targets_per_scene": 14,
+    "target_detection_rate": 0.9840714285714286,
+    "complete_scene_rate": 0.792
+  },
+  {
+    "sensor_range_m": 0.8,
+    "row_pitch_m": 1.0,
+    "scenes": 1000,
+    "targets_per_scene": 14,
+    "target_detection_rate": 0.9301428571428572,
+    "complete_scene_rate": 0.344
+  },
+  {
+    "sensor_range_m": 1.0,
+    "row_pitch_m": 0.6,
+    "scenes": 1000,
+    "targets_per_scene": 14,
+    "target_detection_rate": 1.0,
+    "complete_scene_rate": 1.0
+  },
+  {
+    "sensor_range_m": 1.0,
+    "row_pitch_m": 0.7,
+    "scenes": 1000,
+    "targets_per_scene": 14,
+    "target_detection_rate": 1.0,
+    "complete_scene_rate": 1.0
+  },
+  {
+    "sensor_range_m": 1.0,
+    "row_pitch_m": 0.8,
+    "scenes": 1000,
+    "targets_per_scene": 14,
+    "target_detection_rate": 0.9997857142857143,
+    "complete_scene_rate": 0.997
+  },
+  {
+    "sensor_range_m": 1.0,
+    "row_pitch_m": 0.9,
+    "scenes": 1000,
+    "targets_per_scene": 14,
+    "target_detection_rate": 0.9976428571428572,
+    "complete_scene_rate": 0.967
+  },
+  {
+    "sensor_range_m": 1.0,
+    "row_pitch_m": 1.0,
+    "scenes": 1000,
+    "targets_per_scene": 14,
+    "target_detection_rate": 0.988,
+    "complete_scene_rate": 0.841
+  },
+  {
+    "sensor_range_m": 1.1,
+    "row_pitch_m": 0.6,
+    "scenes": 1000,
+    "targets_per_scene": 14,
+    "target_detection_rate": 1.0,
+    "complete_scene_rate": 1.0
+  },
+  {
+    "sensor_range_m": 1.1,
+    "row_pitch_m": 0.7,
+    "scenes": 1000,
+    "targets_per_scene": 14,
+    "target_detection_rate": 1.0,
+    "complete_scene_rate": 1.0
+  },
+  {
+    "sensor_range_m": 1.1,
+    "row_pitch_m": 0.8,
+    "scenes": 1000,
+    "targets_per_scene": 14,
+    "target_detection_rate": 1.0,
+    "complete_scene_rate": 1.0
+  },
+  {
+    "sensor_range_m": 1.1,
+    "row_pitch_m": 0.9,
+    "scenes": 1000,
+    "targets_per_scene": 14,
+    "target_detection_rate": 0.9997142857142857,
+    "complete_scene_rate": 0.996
+  },
+  {
+    "sensor_range_m": 1.1,
+    "row_pitch_m": 1.0,
+    "scenes": 1000,
+    "targets_per_scene": 14,
+    "target_detection_rate": 0.9947142857142857,
+    "complete_scene_rate": 0.926
+  }
+]

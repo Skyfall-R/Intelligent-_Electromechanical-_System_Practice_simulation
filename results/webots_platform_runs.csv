@@ -1,0 +1,10 @@
+﻿algorithm,seed,targets,capacity,row_pitch_m,collected,success,planned_time_s,distance_m,min_wall_clearance_m,violations
+sweep_then_2opt,0,10,4,0.8,10,1,183.105,23.915,0.0296,
+sweep_then_2opt,0,10,4,0.8,10,1,179.427,24.437,0.0195,
+sweep_then_2opt,0,10,4,0.8,10,1,179.427,24.437,0.0195,
+sweep_then_2opt,0,10,4,0.8,10,1,179.427,24.437,0.0195,
+sweep_then_2opt,0,10,4,0.8,10,1,179.427,24.437,0.0195,
+sweep_then_2opt,0,10,4,0.8,10,1,160.504,22.895,0.0298,
+sweep_then_2opt,0,10,4,0.8,10,1,160.504,22.895,0.0298,
+sweep_then_2opt,0,10,4,0.8,10,1,160.504,22.895,0.0298,
+sweep_then_2opt,0,10,4,0.8,10,1,160.504,22.895,0.0298,

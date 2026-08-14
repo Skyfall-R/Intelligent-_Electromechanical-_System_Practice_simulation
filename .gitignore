@@ -1,0 +1,13 @@
+# 仿真日志：数量大、每次跑都变，不进版本库。
+# 但【汇总结果】要留，那是实验记录。
+results/headless/*.log
+results/*.txt
+results/webots_physics_failure_*.txt
+route_heartbeat.txt
+
+__pycache__/
+*.pyc
+
+# Webots 运行时产生的
+*.wbproj
+.webots-*

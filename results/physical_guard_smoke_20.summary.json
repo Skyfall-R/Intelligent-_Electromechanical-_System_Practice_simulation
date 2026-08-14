@@ -1,0 +1,103 @@
+{
+  "config": {
+    "arena_length_m": 3.0,
+    "arena_width_m": 2.0,
+    "wall_height_m": 0.25,
+    "zone_size_m": [
+      0.3,
+      0.2
+    ],
+    "vehicle_length_m": 0.379,
+    "vehicle_width_m": 0.34,
+    "wheel_track_m": 0.31,
+    "wheelbase_m": 0.11,
+    "intake_width_m": 0.09,
+    "camera_forward_m": 0.121,
+    "camera_height_m": 0.243,
+    "camera_pitch_deg": 35.0,
+    "camera_hfov_deg": 68.9,
+    "camera_vfov_deg": 54.4,
+    "reliable_range_m": 1.1,
+    "row_pitch_m": 0.8,
+    "wall_turn_trigger_m": 0.32,
+    "cruise_speed_m_s": 0.2,
+    "turn_rate_deg_s": 75.0,
+    "pickup_time_s": 1.2,
+    "unload_time_s": 1.5,
+    "capacity": 4,
+    "max_sweeps": 2,
+    "target_wall_clearance_m": 0.26,
+    "sample_step_m": 0.04,
+    "detection_probability": 1.0,
+    "time_limit_s": 600.0,
+    "depot": [
+      -1.216,
+      -0.716
+    ],
+    "depot_exit": [
+      -0.98,
+      -0.48
+    ],
+    "start": [
+      -0.98,
+      -0.48
+    ],
+    "start_heading_deg": 45.0
+  },
+  "summary": [
+    {
+      "algorithm": "hybrid_2opt",
+      "episodes": 20,
+      "success_rate": 0.9,
+      "mean_time_s": 170.9561203,
+      "median_time_s": 187.3893005,
+      "p90_time_s": 199.208755,
+      "mean_distance_m": 24.3610749
+    },
+    {
+      "algorithm": "online_nearest",
+      "episodes": 20,
+      "success_rate": 0.9,
+      "mean_time_s": 170.15753225,
+      "median_time_s": 186.75286649999998,
+      "p90_time_s": 196.927689,
+      "mean_distance_m": 24.34535995
+    },
+    {
+      "algorithm": "oracle_2opt",
+      "episodes": 20,
+      "success_rate": 1.0,
+      "mean_time_s": 115.58544420000001,
+      "median_time_s": 115.7603355,
+      "p90_time_s": 121.664477,
+      "mean_distance_m": 15.70132815
+    },
+    {
+      "algorithm": "row_end_greedy",
+      "episodes": 20,
+      "success_rate": 0.9,
+      "mean_time_s": 171.50389124999998,
+      "median_time_s": 188.5347325,
+      "p90_time_s": 197.843749,
+      "mean_distance_m": 24.56551525
+    },
+    {
+      "algorithm": "score_first",
+      "episodes": 20,
+      "success_rate": 0.9,
+      "mean_time_s": 169.61624555,
+      "median_time_s": 181.94277499999998,
+      "p90_time_s": 204.683795,
+      "mean_distance_m": 24.2691136
+    },
+    {
+      "algorithm": "sweep_then_2opt",
+      "episodes": 20,
+      "success_rate": 0.9,
+      "mean_time_s": 162.0599189,
+      "median_time_s": 172.62571,
+      "p90_time_s": 199.79668,
+      "mean_distance_m": 22.16021575
+    }
+  ]
+}

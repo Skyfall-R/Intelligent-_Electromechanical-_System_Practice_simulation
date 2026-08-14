@@ -1,0 +1,2 @@
+﻿algorithm,seed,targets,capacity,row_pitch_m,captured,success,physics_time_s,actual_distance_m,planned_time_s,planned_distance_m,violations
+sweep_then_2opt,0,10,4,0.8,10,1,543.912,24.052,160.417,23.360,

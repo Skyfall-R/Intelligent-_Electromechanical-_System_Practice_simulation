@@ -1,0 +1,3 @@
+﻿strategy,seed,targets,capacity,collected,replay_time_s,planned_time_s,distance_m
+sweep_then_2opt,0,10,4,10,147.136,150.824,22.107
+sweep_then_2opt,0,10,4,10,147.136,150.824,22.107

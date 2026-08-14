@@ -1,0 +1,42 @@
+    # ---- 柔性刮板（组员方案：铲子降低 + 铲子是软体）----
+    # 固定前铲只到 x=0.110（前端离地 8.6 mm，仍高于 4 mm 台面，能上目标区）；
+    # 再往前 30 mm 换成【弹性刮板】，静止时贴到离地 1.5 mm。
+    # 为什么这条方向对：物块是刚性的，按 FRC 的准则接触件就该是柔顺的；
+    # 而且 1.5 mm 的刃口物块几乎不用"翻"，直接滑上来 —— 圆柱最怕的"翻倒中途失稳"
+    # 这一步就被绕过去了。
+    # 遇到 4 mm 目标区台阶时整车推力（可达 30 N，力臂 30 mm = 0.9 N·m）把它折起来让过。
+    # 扭簧 0.06：物块 10 g 的阻力矩约 0.0013 N·m 只压下 1.2°，压得住；
+    #（试过 0.02 太软，刮板被物块顶起来、物块从底下钻到车底；0.15 太硬，刮板骑到物块头上。）
+    HingeJoint {
+      jointParameters HingeJointParameters {
+        axis 0 0 1
+        anchor 0.11 -0.023922 0
+        springConstant 0.06
+        dampingConstant 0.005
+        minStop -0.03
+        maxStop 1.20
+      }
+      endPoint DEF SCOOP_FLEX Solid {
+        translation 0.11 -0.023922 0
+        name "scoop flex"
+        contactMaterial "ramp"
+        children [ Pose {
+          translation 0.014577 -0.003539 0
+          rotation 0 0 1 -0.23816
+          children [ Shape {
+            appearance PBRAppearance { baseColor 0.30 0.55 0.40 roughness 0.35 metalness 0.3 }
+            geometry Box { size 0.0300 0.0012 0.140 } } ]
+        } ]
+        boundingObject Pose {
+          translation 0.014577 -0.003539 0
+          rotation 0 0 1 -0.23816
+          children [ Box { size 0.0300 0.0012 0.140 } ]
+        }
+        physics Physics {
+          density -1
+          mass 0.010
+          centerOfMass [ 0.014577 -0.003539 0 ]
+          inertiaMatrix [ 0.0000165 0.0000175 0.0000015, 0 0 0 ]
+        }
+      }
+    }

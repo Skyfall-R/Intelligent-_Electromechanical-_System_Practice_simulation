@@ -1,0 +1,58 @@
+柔性拨片版本（success=1 / 93.6 s 的那一版）。要换回来：
+把 collection_route_study.wbt 里 INTAKE_ROLLER 的
+  Pose { translation 0 -0.033 0 ... Box { size 0.005 0.014 0.140 } }
+这一段（实心拨板）替换成下面的 HingeJoint 整块，
+并把 boundingObject 改回单独的 Cylinder、physics 改回 mass 0.030 那一组。
+
+--------------------------------- 拨板本体 ---------------------------------
+          HingeJoint {
+            jointParameters HingeJointParameters {
+              axis 0 0 1
+              anchor 0.000000 -0.008000 0
+              springConstant 0.12
+              dampingConstant 0.006
+            }
+            endPoint Solid {
+              translation 0.000000 -0.033000 0
+              rotation 0 0 1 0.0000
+              name "intake blade 0"
+              contactMaterial "collector"
+              children [
+                Pose { translation 0.0038 0 -0.035 rotation 0 1 0 -0.11 children [ Shape {
+                  appearance PBRAppearance { baseColor 0.08 0.34 0.72 roughness 0.7 }
+                  geometry Box { size 0.005 0.014 0.072 } } ] }
+                Pose { translation 0.0038 0 0.035 rotation 0 1 0 0.11 children [ Shape {
+                  appearance PBRAppearance { baseColor 0.08 0.34 0.72 roughness 0.7 }
+                  geometry Box { size 0.005 0.014 0.072 } } ] }
+                Pose { translation 0 0.0165 -0.055 children [ Shape {
+                  appearance PBRAppearance { baseColor 0.08 0.34 0.72 roughness 0.7 }
+                  geometry Box { size 0.004 0.019 0.006 } } ] }
+                Pose { translation 0 0.0165 0.055 children [ Shape {
+                  appearance PBRAppearance { baseColor 0.08 0.34 0.72 roughness 0.7 }
+                  geometry Box { size 0.004 0.019 0.006 } } ] }
+              ]
+              boundingObject Group {
+                children [
+                  Pose { translation 0.0038 0 -0.035 rotation 0 1 0 -0.11 children [ Box { size 0.005 0.014 0.072 } ] }
+                  Pose { translation 0.0038 0 0.035 rotation 0 1 0 0.11 children [ Box { size 0.005 0.014 0.072 } ] }
+                  Pose { translation 0 0.0165 -0.055 children [ Box { size 0.004 0.019 0.006 } ] }
+                  Pose { translation 0 0.0165 0.055 children [ Box { size 0.004 0.019 0.006 } ] }
+                ]
+              }
+              physics Physics {
+                density -1
+                mass 0.014
+                centerOfMass [ 0 0 0 ]
+                inertiaMatrix [ 0.0000240 0.0000230 0.0000030, 0 0 0 ]
+              }
+            }
+          }
+------------------------- 轮毂的 boundingObject / physics -------------------------
+        boundingObject Cylinder { height 0.140 radius 0.008 subdivision 10 }
+        physics Physics {
+          density -1
+          mass 0.030
+          centerOfMass [ 0 0 0 ]
+          inertiaMatrix [ 0.0000210 0.0000210 0.0000060, 0 0 0 ]
+          damping Damping { linear 0 angular 0.02 }
+        }
