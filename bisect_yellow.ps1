@@ -39,7 +39,9 @@ $cases = @(
   @('全向总速闸口关掉',            'HOLO_CAP',          '99'),
   @('边界保护关掉',                'BOUNDARY_OFF',      '1'),
   @('进料偏航增益还原 +1.5->-1.5', 'INTAKE_YAW_GAIN',   '-1.5'),
-  @('推土上限还原 0.25->0.35',     'BULLDOZE_LIMIT',    '0.35')
+  @('推土上限还原 0.25->0.35',     'BULLDOZE_LIMIT',    '0.35'),
+  @('堵转等待还原 0.30->0.45s',    'STALL_WAIT_S',      '0.45'),
+  @('堵转等待放到 0.80s',          'STALL_WAIT_S',      '0.80')
 )
 
 function Log($s) { Write-Output $s; Add-Content -LiteralPath $out -Value $s -Encoding UTF8 }

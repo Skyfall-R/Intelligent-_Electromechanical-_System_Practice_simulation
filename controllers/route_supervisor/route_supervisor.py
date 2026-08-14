@@ -885,7 +885,12 @@ def intake_creep(forward: float, sweep_start: float = INTAKE_SWEEP_START) -> flo
     # 原来的软限幅 MAX_WHEEL_ACCEL=60 rad/s² 只有 1.95 m/s²，连一半都不到。
     # 关键是【加速猛、减速缓】：减速时惯性力反向会把物块推回车头，
     # 所以回程用很低的加速度限幅，让反向惯性力小于静摩擦。
-    if live_stalled and _live_stall_since is not None and now - _live_stall_since >= 0.30:
+    # 【重点嫌疑】这个阈值今天被我从 0.45 改成了 0.30 —— 叶片顶住物块之后，
+    # 车比昨天早 150 ms 停下来。而 08-13 黄柱正是靠"车再顶一会儿"把楔入量
+    # 攒够才进去的（那天 stowed_at=9.58s、车只走 116 mm）。早停等于把这点切掉。
+    # 做成可调，交给 bisect_yellow.ps1 验证。
+    _stall_wait = float(os.environ.get("STALL_WAIT_S", "0.30"))
+    if live_stalled and _live_stall_since is not None and now - _live_stall_since >= _stall_wait:
         if INTAKE_DYN_MODE != "off":
             sx, _sy, sacc, busy = intake_dynamic_shot(now)
             if busy:
