@@ -483,7 +483,14 @@ def servo_intake_cycle(now: float) -> None:
     elif _servo_phase == "armed":
         # 状态切换的首帧传感器值可能仍是上一个物理步；armed 期间持续读编码器，
         # 一旦确认已在外部 0°，就不再傻等理论完整回程时间。
-        at_home = abs(intake_sensor.getValue() - SERVO_HOME_RAD) <= 0.03
+        # 【二分用的开关】SERVO_ARM_TOL=99 等效于"不检查到位、计时到了就起扫"，
+        # 也就是 08-13 那一版的行为。今天我把它改成必须真的到位（0.03），
+        # 实测起扫角从 1.47 变成 1.571 —— 差 0.10 rad。
+        # 以 SERVO_SWEEP_W=0.6 rad/s 算，这是 167 ms 的时序平移；
+        # 车在 0.05 m/s 爬行下就是 8 mm 的接近量差。而黄柱的 gap 正好差了 11 mm。
+        # 量级对得上，必须验。
+        at_home = (abs(intake_sensor.getValue() - SERVO_HOME_RAD)
+                   <= float(os.environ.get("SERVO_ARM_TOL", "0.03")))
         if at_home:
             _servo_next_t = min(_servo_next_t, now + 0.12)
         # 【必须真的到位才起扫】。原来这里只看计时器，计时到了就下扫。

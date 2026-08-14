@@ -1,0 +1,13 @@
+# 【全部强制 LF，不许转 CRLF】
+# 原因不是洁癖：set_scoop_lip.py / set_roller.py / set_blade.py 这些脚本
+# 用正则改世界文件，模式里写的是 "\n"。一旦 git 在检出时把 LF 换成 CRLF，
+# 正则会全部匹配不上，而这些脚本【匹配不上时不一定报错】——
+# set_scoop_lip.py 就因为宽度写死 0.090 静默失效过一整轮，
+# 四次不同前缘跑出字节完全相同的结果。同一个坑不能再踩第二次。
+* text=auto eol=lf
+*.wbt text eol=lf
+*.py  text eol=lf
+*.ps1 text eol=lf
+*.bat text eol=crlf
+*.stl binary
+*.png binary
