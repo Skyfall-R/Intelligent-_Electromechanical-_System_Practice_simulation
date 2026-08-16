@@ -1,0 +1,245 @@
+# -*- coding: utf-8 -*-
+"""车载硬件抽象层 —— 【控制器唯一被允许接触 Webots 的地方】。
+
+【这一层存在的理由】
+1. **划死"全自主"的边界。** 上面的算法只能通过这个类拿数据。这里没有
+   Supervisor、没有真值位姿、没有物块坐标。想作弊必须先改这个文件，
+   改动会出现在 git diff 里，赖不掉。
+2. **把电机变成真的直流电机。** 上一版世界文件给轮电机 maxTorque 0.50 N·m，
+   而 JGA25-370B 在 9.5 V 下的堵转扭矩只有 0.171 —— 仿真里的电机比实物强 3 倍，
+   于是得出"动力不是瓶颈、瓶颈在打滑"的结论。那个结论是假的。
+   这里按 T = kt·(V·duty − ke·ω)/R 每步算出可用扭矩，
+   自然满足"转得越快扭矩越小"，也自然堵转限流。
+3. **额定值监视。** 每步记录电流与扭矩，超额定的时间累计下来，
+   收尾打印。**超额定不是不可能，是可观测** —— 做成硬限幅只会把问题藏起来
+   （上一版"限幅掩盖控制律错误"吃过一次亏）。
+
+【控制器与算法的分工】
+    算法  ->  hal.drive(vx, vy, wz)        期望车速（麦轮逆解在这里）
+              hal.set_wheel_duty([...])    直接给占空比（标定用）
+              hal.tof('left_front')        m 或 None（超量程/太近）
+              hal.gyro_yaw_rate()          rad/s，含零偏与噪声
+              hal.wheel_angles()           编码器（已量化）
+              hal.camera_frame()           (w,h,bytes) 或 None
+"""
+from __future__ import annotations
+
+import math
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+import car_params as P                                    # noqa: E402
+
+CONTROL_MS = 12                     # 控制周期（basicTimeStep 4 的整数倍）
+TOF_MS = 24                         # 50 Hz -> 取 24 ms（2 个控制周期）
+IMU_MS = 12
+CAM_MS = int(os.environ.get("CAM_MS", "48"))              # ≈21 fps，OpenMV QVGA 实测量级
+
+WHEELS = ("front left", "front right", "rear left", "rear right")
+# 麦轮逆解。X 型排布，辊子角 45°。轮心在 (±a, ±b)，a=轴距/2、b=轮距/2。
+# w_i = (vx ∓ vy ∓ (a+b)·wz)/r —— 符号表由辊子角决定，和世界文件里的
+# frictionRotation 必须成套，改一个就要改另一个。
+_A, _B = P.WHEELBASE / 2, P.TRACK / 2
+_L = _A + _B
+_IK = {                       # (vx 系数, vy 系数, wz 系数)，vy>0 = 向左平移
+    "front left":  (1.0, +1.0, -_L),
+    "front right": (1.0, -1.0, +_L),
+    "rear left":   (1.0, -1.0, -_L),
+    "rear right":  (1.0, +1.0, +_L),
+}
+
+
+class _Rand:
+    """自带的确定性随机源。不能用 random 模块的全局状态 —— 会被别处污染，
+    导致"同一 seed 两次跑出不同结果"这种最难查的 bug。"""
+
+    def __init__(self, seed):
+        self.s = (seed * 6364136223846793005 + 1442695040888963407) & ((1 << 64) - 1)
+
+    def u(self):
+        self.s = (self.s * 6364136223846793005 + 1442695040888963407) & ((1 << 64) - 1)
+        return ((self.s >> 11) & ((1 << 53) - 1)) / float(1 << 53)
+
+    def n(self, sigma=1.0):
+        u1 = max(1e-12, self.u())
+        return sigma * math.sqrt(-2 * math.log(u1)) * math.cos(2 * math.pi * self.u())
+
+
+class CarHAL:
+    def __init__(self, robot, seed=1):
+        self.robot = robot
+        self.dt = CONTROL_MS / 1000.0
+        self.rng = _Rand(seed)
+        self.t = 0.0
+
+        # ---- 轮电机 ----
+        self.wm, self.ws = {}, {}
+        for w in WHEELS:
+            m = robot.getDevice("%s wheel motor" % w)
+            m.setPosition(float("inf"))
+            m.setVelocity(0.0)
+            m.enableTorqueFeedback(CONTROL_MS)
+            self.wm[w] = m
+            s = robot.getDevice("%s wheel sensor" % w)
+            s.enable(CONTROL_MS)
+            self.ws[w] = s
+        self._last_ang = {w: 0.0 for w in WHEELS}
+        self._omega = {w: 0.0 for w in WHEELS}
+
+        # ---- 舵机 ----
+        self.sv, self.svs = {}, {}
+        for name, dev in (("scoop", "scoop"), ("paddle", "paddle"), ("pusher", "pusher")):
+            m = robot.getDevice("%s motor" % dev)
+            m.enableTorqueFeedback(CONTROL_MS) if hasattr(m, "enableTorqueFeedback") else None
+            self.sv[name] = m
+            s = robot.getDevice("%s sensor" % dev)
+            s.enable(CONTROL_MS)
+            self.svs[name] = s
+
+        # ---- 传感器 ----
+        self.tofs = {}
+        for k in ("left_front", "left_rear", "rear"):
+            d = robot.getDevice("tof_%s" % k)
+            d.enable(TOF_MS)
+            self.tofs[k] = d
+        self.gyro = robot.getDevice("gyro")
+        self.gyro.enable(IMU_MS)
+        self.accel = robot.getDevice("accel")
+        self.accel.enable(IMU_MS)
+        self.cam = robot.getDevice("openmv")
+        self.cam.enable(CAM_MS)
+        self._cam_next = 0.0
+
+        # 陀螺零偏：上电即存在，且随时间游走。算法必须自己做静止标定。
+        self._gbias = math.radians(P.GYRO_BIAS_DPS) * (2 * self.rng.u() - 1)
+
+        # ---- 额定监视 ----
+        self.mon = {"wheel": _Monitor(P.MOTOR_RATED_NM, P.MOTOR_STALL_NM,
+                                      P.MOTOR_RATED_A, P.MOTOR_KT, P.MOTOR_NOLOAD_A),
+                    "servo": _Monitor(P.SERVO_RATED_NM, P.SERVO_STALL_NM,
+                                      P.SERVO_STALL_A * P.SERVO_RATED_NM / P.SERVO_STALL_NM,
+                                      P.SERVO_STALL_NM / P.SERVO_STALL_A, 0.150)}
+
+    # ------------------------------------------------------------ 主循环
+    def step(self):
+        r = self.robot.step(CONTROL_MS)
+        if r == -1:
+            return False
+        self.t += self.dt
+        for w in WHEELS:                                  # 编码器差分出角速度
+            a = self.ws[w].getValue()
+            self._omega[w] = (a - self._last_ang[w]) / self.dt
+            self._last_ang[w] = a
+            self.mon["wheel"].sample(self.wm[w].getTorqueFeedback(), self.dt)
+        for k, m in self.sv.items():
+            try:
+                self.mon["servo"].sample(m.getTorqueFeedback(), self.dt)
+            except Exception:
+                pass
+        self._gbias += math.radians(P.GYRO_BIAS_WALK_DPS_S) * self.rng.n() * math.sqrt(self.dt)
+        return True
+
+    # ------------------------------------------------------------ 底盘
+    def set_wheel_duty(self, duty):
+        """duty: dict 或 4 元序列，∈[-1,1]，就是 L298N 的 PWM 占空比。"""
+        if not isinstance(duty, dict):
+            duty = dict(zip(WHEELS, duty))
+        for w in WHEELS:
+            d = max(-1.0, min(1.0, duty.get(w, 0.0)))
+            om = self._omega[w]
+            # 直流电机稳态模型：i = (V·duty − ke·ω)/R，T = kt·i
+            i = (P.MOTOR_V * d - P.MOTOR_KE * om) / P.MOTOR_R_OHM
+            T = max(-P.MOTOR_STALL_NM, min(P.MOTOR_STALL_NM, P.MOTOR_KT * i))
+            m = self.wm[w]
+            m.setAvailableTorque(abs(T))
+            m.setVelocity(P.MOTOR_NOLOAD_W if T >= 0 else -P.MOTOR_NOLOAD_W)
+
+    def drive(self, vx, vy=0.0, wz=0.0):
+        """期望车速 -> 轮速 -> 占空比（开环前馈 + 每轮 P 闭环）。
+        ⚠ 上一版实测：麦轮的各向异性摩擦近似【不能同时给平移和旋转】，
+        三轴同时发指令时合成运动只剩约 50%。分开发。"""
+        duty = {}
+        for w in WHEELS:
+            cx, cy, cw = _IK[w]
+            wt = (cx * vx + cy * vy + cw * wz) / P.WHEEL_R      # 目标轮角速度
+            # 前馈：达到 wt 需要的占空比（空载）；再加转速误差的 P 项
+            ff = P.MOTOR_KE * wt / P.MOTOR_V
+            duty[w] = ff + 0.06 * (wt - self._omega[w])
+        self.set_wheel_duty(duty)
+
+    def brake(self):
+        self.set_wheel_duty([0, 0, 0, 0])
+
+    def wheel_angles(self):
+        """编码器读数（rad，已按 11 PPR 四倍频 × 减速比量化）。"""
+        step = 2 * math.pi / (P.ENC_PPR_MOTOR * P.ENC_QUAD * P.MOTOR_RATIO)
+        return {w: round(self._last_ang[w] / step) * step for w in WHEELS}
+
+    def wheel_rates(self):
+        return dict(self._omega)
+
+    # ------------------------------------------------------------ 舵机
+    def servo(self, name, pos, speed=None):
+        m = self.sv[name]
+        if speed is not None:
+            m.setVelocity(abs(speed))
+        m.setPosition(pos)
+
+    def servo_pos(self, name):
+        return self.svs[name].getValue()
+
+    # ------------------------------------------------------------ 传感器
+    def tof(self, which):
+        """返回米；超量程或近于盲区返回 None（VL53L1X 会给出无效状态）。"""
+        v = self.tofs[which].getValue()
+        if v is None or v >= P.TOF_RANGE * 0.99 or v <= P.TOF_MIN * 1.01:
+            return None
+        return v
+
+    def gyro_yaw_rate(self):
+        """rad/s。+ = 左转（绕 +Y）。含零偏与白噪声 —— 算法必须自己标定零偏。"""
+        return self.gyro.getValues()[1] + self._gbias + \
+            math.radians(P.GYRO_NOISE_DPS) * self.rng.n()
+
+    def accel_xyz(self):
+        a = self.accel.getValues()
+        return tuple(a[i] + P.ACC_NOISE_MS2 * self.rng.n() for i in range(3))
+
+    def camera_frame(self):
+        """(width, height, bgra_bytes)；本步没有新帧则 None。"""
+        if self.t < self._cam_next:
+            return None
+        self._cam_next = self.t + CAM_MS / 1000.0
+        img = self.cam.getImage()
+        if img is None:
+            return None
+        return (self.cam.getWidth(), self.cam.getHeight(), img)
+
+    # ------------------------------------------------------------ 收尾
+    def report(self):
+        out = ["额定占用（超额定不判失败，只如实记录）:"]
+        for k, m in self.mon.items():
+            out.append("  %-6s 峰值 %.4f N·m (%.0f%% 额定 / %.0f%% 堵转)  "
+                       "超额定累计 %.2f s  峰值电流 %.3f A (%.0f%% 额定)"
+                       % (k, m.peak, 100 * m.peak / m.rated, 100 * m.peak / m.stall,
+                          m.over_s, m.peak_a, 100 * m.peak_a / m.rated_a))
+        return "\n".join(out)
+
+
+class _Monitor:
+    def __init__(self, rated, stall, rated_a, kt, i0):
+        self.rated, self.stall, self.rated_a, self.kt, self.i0 = rated, stall, rated_a, kt, i0
+        self.peak = 0.0
+        self.peak_a = 0.0
+        self.over_s = 0.0
+
+    def sample(self, torque, dt):
+        if torque is None:
+            return
+        t = abs(torque)
+        a = t / self.kt + self.i0
+        self.peak = max(self.peak, t)
+        self.peak_a = max(self.peak_a, a)
+        if t > self.rated:
+            self.over_s += dt
