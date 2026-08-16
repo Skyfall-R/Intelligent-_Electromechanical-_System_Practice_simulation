@@ -1,0 +1,520 @@
+# -*- coding: utf-8 -*-
+"""从 car_params.py 生成 worlds/collection_route_study.wbt。
+
+【为什么改成生成器，而不是继续手改 .wbt】
+同一个尺寸在世界文件里会出现在四个地方：视觉件、碰撞体、关节锚点、限位。
+手改必然漏一处，本项目为此踩过三次"我以为改了、其实没改"。
+现在真值只有 car_params.py 一份，.wbt 是产物。**不要手改 .wbt。**
+
+【Webots 器件轴向约定（已核对 E-puck.proto 实证，不是猜的）】
+  DistanceSensor 的射线沿器件局部 +X（E-puck PS2 在 -Y 侧、rotation 把 +X 转到 -Y）；
+  Camera 的视线也沿局部 +X（E-puck 相机 rotation 为单位四元数且朝前）。
+  但相机的【像平面】按 FLU 定义：像"上"= 局部 +Z、像"右"= 局部 -Y。
+  本世界用 NUE（局部 +Y 向上、+Z 向右），所以相机必须额外绕 X 转 -90°，
+  否则整幅图会躺倒 90°。见 camera_rotation()。
+
+用法：
+    python build_world.py             # 生成 + 自检
+    python build_world.py --check     # 只自检
+"""
+from __future__ import annotations
+
+import math
+import sys
+from pathlib import Path
+
+import car_params as P
+
+HERE = Path(__file__).resolve().parent
+OUT = HERE / "worlds" / "collection_route_study.wbt"
+
+
+# ---------------------------------------------------------------- 小工具
+def f(v):
+    return ("%.6f" % v).rstrip("0").rstrip(".") or "0"
+
+
+def v3(t):
+    return " ".join(f(x) for x in t)
+
+
+def mid(a, b):
+    return (a + b) / 2.0
+
+
+def axis_angle(M):
+    """3x3 旋转矩阵 -> Webots axis-angle。"""
+    tr = M[0][0] + M[1][1] + M[2][2]
+    c = max(-1.0, min(1.0, (tr - 1) / 2))
+    ang = math.acos(c)
+    if ang < 1e-9:
+        return (0, 0, 1, 0)
+    s = 2 * math.sin(ang)
+    ax = ((M[2][1] - M[1][2]) / s, (M[0][2] - M[2][0]) / s, (M[1][0] - M[0][1]) / s)
+    return (ax[0], ax[1], ax[2], ang)
+
+
+def camera_rotation(pitch_down):
+    """列向量 = 相机局部 X/Y/Z 在机器人系里的方向。
+    X(视线) = ( cos p, -sin p, 0)  前下
+    Y(像左) = ( 0, 0, -1)          车左 = -Z
+    Z(像上) = ( sin p,  cos p, 0)  上
+    """
+    p = pitch_down
+    cx, cy, cz = (math.cos(p), -math.sin(p), 0.0), (0.0, 0.0, -1.0), (math.sin(p), math.cos(p), 0.0)
+    M = [[cx[i], cy[i], cz[i]] for i in range(3)]
+    return axis_angle(M)
+
+
+def plate(p0, p1, thick, width, z=0.0, inward=+1):
+    """由一条【表面线】(p0->p1，XY 平面) 生成一块板的 (中心, 旋转角, 尺寸)。
+    inward=+1 表示板体长在这条线的左侧法向（(-sin,cos)），-1 则相反。"""
+    dx, dy = p1[0] - p0[0], p1[1] - p0[1]
+    L = math.hypot(dx, dy)
+    ang = math.atan2(dy, dx)
+    nx, ny = -math.sin(ang) * inward, math.cos(ang) * inward
+    cx = mid(p0[0], p1[0]) + nx * thick / 2
+    cy = mid(p0[1], p1[1]) + ny * thick / 2
+    return (cx, cy, z), ang, (L, thick, width)
+
+
+def box_pose(center, ang, size, geom=True):
+    inner = "Box { size %s }" % v3(size)
+    if geom:
+        inner = "Shape { geometry %s }" % inner
+    r = "" if abs(ang) < 1e-9 else " rotation 0 0 1 %s" % f(ang)
+    return "Pose { translation %s%s children [ %s ] }" % (v3(center), r, inner)
+
+
+def box_vis(center, ang, size, color, transparency=0.0, rough=0.7):
+    tr = "" if transparency <= 0 else " transparency %s" % f(transparency)
+    r = "" if abs(ang) < 1e-9 else " rotation 0 0 1 %s" % f(ang)
+    return ("Pose { translation %s%s children [ Shape { appearance PBRAppearance "
+            "{ baseColor %s roughness %s%s metalness 0 } geometry Box { size %s } } ] }"
+            % (v3(center), r, color, f(rough), tr, v3(size)))
+
+
+# ---------------------------------------------------------------- 几何装配
+G = P.GROUND_Y
+
+
+def chassis_pieces():
+    """返回 [(名字, 中心, 角度, 视觉尺寸, 碰撞尺寸, 碰撞中心, 颜色, 透明度)]"""
+    out = []
+    # 1 底板：碰撞体只向【上】加厚 —— 向下加厚会吃掉离地 4.95 mm 的余量
+    c = (mid(*P.BASE_X), mid(*P.BASE_Y), mid(*P.BASE_Z))
+    s = (P.BASE_X[1] - P.BASE_X[0], P.BASE_Y[1] - P.BASE_Y[0], P.BASE_Z[1] - P.BASE_Z[0])
+    cc = (c[0], P.BASE_Y[0] + 0.003, c[2])
+    out.append(("底板", c, 0.0, s, (s[0], 0.006, s[2]), cc, "0.72 0.76 0.80", 0))
+    # 2 车厢侧板：碰撞体向【外】加厚，内壁位置不动
+    for sign, nm in ((-1, "左侧板"), (+1, "右侧板")):
+        zin = P.BIN_IN_Z[0] if sign < 0 else P.BIN_IN_Z[1]
+        zout = zin - sign * P.BIN_WALL_T
+        c = (mid(*P.BIN_X), mid(*P.BIN_WALL_Y), mid(zin, zout))
+        s = (P.BIN_X[1] - P.BIN_X[0], P.BIN_WALL_Y[1] - P.BIN_WALL_Y[0], P.BIN_WALL_T)
+        cc = (c[0], c[1], zin - sign * 0.004)
+        out.append((nm, c, 0.0, s, (s[0], s[1], 0.008), cc, "0.85 0.88 0.92", 0.55))
+    # 3 舱底（1.82° 前高后低）
+    c, a, s = plate(P.BIN_FLOOR_REAR, P.BIN_FLOOR_FRONT, P.BIN_FLOOR_T,
+                    P.BIN_IN_Z[1] - P.BIN_IN_Z[0], inward=-1)
+    cc, _, _ = plate(P.BIN_FLOOR_REAR, P.BIN_FLOOR_FRONT, 0.006,
+                     P.BIN_IN_Z[1] - P.BIN_IN_Z[0], inward=-1)
+    out.append(("舱底", c, a, s, (s[0], 0.006, s[2]), cc, "0.78 0.80 0.84", 0))
+    # 4 舱顶
+    c, a, s = plate(P.BIN_ROOF_REAR, P.BIN_ROOF_FRONT, P.BIN_ROOF_T,
+                    P.BIN_IN_Z[1] - P.BIN_IN_Z[0], inward=+1)
+    cc, _, _ = plate(P.BIN_ROOF_REAR, P.BIN_ROOF_FRONT, 0.006,
+                     P.BIN_IN_Z[1] - P.BIN_IN_Z[0], inward=+1)
+    out.append(("舱顶", c, a, s, (s[0], 0.006, s[2]), cc, "0.80 0.84 0.90", 0.55))
+    # 5 顶层盖板
+    c = (mid(*P.TOP_X), mid(*P.TOP_Y), mid(*P.TOP_Z))
+    s = (P.TOP_X[1] - P.TOP_X[0], P.TOP_Y[1] - P.TOP_Y[0], P.TOP_Z[1] - P.TOP_Z[0])
+    out.append(("顶盖", c, 0.0, s, (s[0], 0.005, s[2]), c, "0.75 0.85 0.95", 0.72))
+    # 6 电池仓（同时是储物仓的后壁）
+    c = (mid(*P.BATT_X), mid(*P.BATT_Y), mid(*P.BATT_Z))
+    s = (P.BATT_X[1] - P.BATT_X[0], P.BATT_Y[1] - P.BATT_Y[0], P.BATT_Z[1] - P.BATT_Z[0])
+    out.append(("电池仓", c, 0.0, s, s, c, "0.35 0.38 0.45", 0))
+    # 7 前甲板两侧立柱（CAD 支柱，最内侧一对）——挡住物块从侧面跑掉
+    for zc, nm in ((P.L(Z=54.2), "左立柱"), (P.L(Z=207.2), "右立柱")):
+        c = (P.L(X=200.3), P.L(Y=19.6), zc)
+        s = (0.066, 0.057, 0.0194)
+        out.append((nm, c, 0.0, s, s, c, "0.55 0.58 0.62", 0))
+    # 8 前甲板顶横梁（CAD 支架 X160.2~240.2, Y48.25~52.25）
+    for zc, nm in ((P.L(Z=25.0), "左横梁"), (P.L(Z=215.0), "右横梁")):
+        c = (P.L(X=200.2), P.L(Y=50.25), zc)
+        s = (0.080, 0.004, 0.050)
+        out.append((nm, c, 0.0, s, s, c, "0.55 0.58 0.62", 0))
+    # 9 相机桅杆（CAD openmv支架-接顶板 / -接openmv）
+    out.append(("桅杆", (P.L(X=101.0), P.L(Y=133.0), 0.0), 0.0,
+                (0.050, 0.106, 0.050), (0.050, 0.106, 0.050),
+                (P.L(X=101.0), P.L(Y=133.0), 0.0), "0.55 0.16 0.62", 0))
+    out.append(("相机臂", (P.L(X=137.7), P.L(Y=176.2), 0.0), -0.82,
+                (0.062, 0.012, 0.040), (0.062, 0.012, 0.040),
+                (P.L(X=137.7), P.L(Y=176.2), 0.0), "0.55 0.16 0.62", 0))
+    return out
+
+
+def scoop_shell():
+    """铲板 = 6 块薄板拼的弯壳（上表面 4 段 + 下表面 2 段），坐标相对铰轴。"""
+    px, py = P.SCOOP_PIVOT
+    def rel(Xmm, Ymm):
+        return (P.L(X=Xmm) - px, P.L(Y=Ymm) - py)
+    top = [(rel(121.43, 2.93), rel(126.89, 14.18)),
+           (rel(126.89, 14.18), rel(141.64, 15.02)),
+           (rel(141.64, 15.02), rel(176.70, 1.56)),
+           (rel(176.70, 1.56), rel(182.61, -8.03))]
+    bot = [(rel(121.43, 2.93), rel(149.64, -13.64)),
+           (rel(149.64, -13.64), rel(181.82, -9.19))]
+    out = []
+    for p0, p1 in top:                      # 板体长在【下】侧（物块走上表面）
+        out.append(plate(p0, p1, P.SCOOP_T, P.SCOOP_W, inward=-1))
+    for p0, p1 in bot:                      # 板体长在【上】侧
+        out.append(plate(p0, p1, P.SCOOP_T, P.SCOOP_W, inward=+1))
+    return out
+
+
+# ---------------------------------------------------------------- 世界文件
+def contact_props():
+    L = []
+
+    def cp(m1, m2, mu, extra=""):
+        L.append("  ContactProperties { material1 \"%s\" material2 \"%s\" coulombFriction [ %s ]"
+                 " bounce 0 bounceVelocity 0 softCFM 0.00005 softERP 0.5%s }" % (m1, m2, mu, extra))
+
+    for w in ("fl", "fr", "rl", "rr"):
+        # 麦轮 = 各向异性摩擦 + 绕接触法线转 ±45°（Webots 没有麦轮节点，这是标准近似）
+        L.append("  ContactProperties { material1 \"wheel-%s\" material2 \"floor\""
+                 " coulombFriction [ %s, %s ] frictionRotation %s 0"
+                 " rollingFriction 0.003 0 0.003 bounce 0 bounceVelocity 0"
+                 " softCFM 0.00005 softERP 0.5 }"
+                 % (w, f(P.MU_ROLL_CROSS), f(P.MU_ROLL_ALONG), f(P.ROLLER_ROT[w])))
+        cp("wheel-%s" % w, "zone", "0.6")
+        cp("wheel-%s" % w, "wall", "0.5")
+    for m in ("floor", "wall", "zone", "block"):
+        cp("body", m, "0.30")
+    heavy = " maxContactJoints 12"
+    cp("block", "floor", f(P.MU_FLOOR_BLOCK), " rollingFriction 0.0005 0 0.0005" + heavy)
+    cp("block", "zone", f(P.MU_FLOOR_BLOCK), " rollingFriction 0.0005 0 0.0005" + heavy)
+    cp("block", "block", "0.35", heavy)
+    cp("block", "wall", f(P.MU_WALL_BLOCK), heavy)
+    cp("block", "bin", f(P.MU_BIN_BLOCK), heavy)
+    cp("block", "scoop", f(P.MU_SCOOP_BLOCK), heavy)
+    cp("block", "pusher", "0.30", heavy)
+    # 柔性叶片：高摩擦 + 软 CFM 近似橡胶变形，避免把 10 g 物块打飞
+    L.append("  ContactProperties { material1 \"block\" material2 \"blade\""
+             " coulombFriction [ %s ] bounce 0 bounceVelocity 0 softCFM 0.0008"
+             " softERP 0.25 maxContactJoints 12 }" % f(P.MU_BLADE_BLOCK))
+    for m in ("floor", "zone", "wall"):
+        cp("scoop", m, "0.30")
+        cp("blade", m, "0.30")
+        cp("bin", m, "0.30")
+    return "\n".join(L)
+
+
+def build():
+    T = []
+    A = T.append
+    A("#VRML_SIM R2025a utf8")
+    A("# ============================================================================")
+    A("# 本文件由 build_world.py 从 car_params.py 生成 —— 不要手改，改动会被覆盖。")
+    A("# 几何全部来自 智能小车.STEP 实测（2026-08-16 终稿）。")
+    A("# ============================================================================")
+    A("WorldInfo {")
+    A("  # 25 mm 物块在 12 ms 步长下一步能走 2.4 mm，接触求解来不及收敛 —— 穿模主因。")
+    A("  # 4 ms 让最小特征尺寸内至少有 6~10 个求解步；控制器按其整数倍运行。")
+    A("  basicTimeStep 4")
+    A("  coordinateSystem \"NUE\"")
+    A("  defaultDamping Damping { linear 0.02 angular 0.05 }")
+    A("  # 关掉自动休眠：仓内静止物块被 ODE 冻结后，推板推它时不会及时唤醒。")
+    A("  physicsDisableTime 0")
+    A("  contactProperties [")
+    A(contact_props())
+    A("  ]")
+    A("}")
+    A("Viewpoint { orientation 1 0 0 -1.5708 position 0 4.2 0 fieldOfView 0.75 }")
+    A("Background { skyColor [ 0.88 0.91 0.95 ] }")
+    A("DirectionalLight { direction -0.5 -1 -0.4 intensity 1.2 castShadows TRUE }")
+    A("")
+    A("DEF FLOOR Solid { name \"floor\" translation 0 -0.015 0 contactMaterial \"floor\"")
+    A("  children [ Shape { appearance PBRAppearance { baseColor 0.82 0.82 0.80 roughness 0.8 }")
+    A("    geometry Box { size %s 0.03 %s } } ]" % (f(P.ARENA_X), f(P.ARENA_Z)))
+    A("  boundingObject Box { size %s 0.03 %s } }" % (f(P.ARENA_X), f(P.ARENA_Z)))
+    A("")
+    A("# 目标区 = 高于地面 4 mm 的实体台面，不是油漆。物块要被真推上这 4 mm 才算送达。")
+    tz = (-(P.ARENA_X / 2) + P.TARGET_ZONE[0] / 2, P.TARGET_STEP / 2,
+          -(P.ARENA_Z / 2) + P.TARGET_ZONE[1] / 2)
+    A("DEF TARGET_ZONE Solid { name \"target zone\" contactMaterial \"zone\"")
+    A("  translation %s" % v3(tz))
+    A("  children [ Shape { appearance PBRAppearance { baseColor 0.18 0.48 0.72 roughness 0.7 }")
+    A("    geometry Box { size %s %s %s } } ]" % (f(P.TARGET_ZONE[0]), f(P.TARGET_STEP), f(P.TARGET_ZONE[1])))
+    A("  boundingObject Box { size %s %s %s } }" % (f(P.TARGET_ZONE[0]), f(P.TARGET_STEP), f(P.TARGET_ZONE[1])))
+    A("")
+    hw = P.WALL_H / 2
+    for nm, tx, tz_, sx, sz in (
+            ("north", 0, P.ARENA_Z / 2 + P.WALL_T / 2, P.ARENA_X + 2 * P.WALL_T, P.WALL_T),
+            ("south", 0, -(P.ARENA_Z / 2 + P.WALL_T / 2), P.ARENA_X + 2 * P.WALL_T, P.WALL_T),
+            ("east", P.ARENA_X / 2 + P.WALL_T / 2, 0, P.WALL_T, P.ARENA_Z + 2 * P.WALL_T),
+            ("west", -(P.ARENA_X / 2 + P.WALL_T / 2), 0, P.WALL_T, P.ARENA_Z + 2 * P.WALL_T)):
+        A("DEF WALL_%s Solid { name \"%s wall\" contactMaterial \"wall\" translation %s %s %s"
+          % (nm.upper(), nm, f(tx), f(hw), f(tz_)))
+        A("  children [ Shape { appearance PBRAppearance { baseColor 0.70 0.72 0.75 roughness 0.85 }")
+        A("    geometry Box { size %s %s %s } } ] boundingObject Box { size %s %s %s } }"
+          % (f(sx), f(P.WALL_H), f(sz), f(sx), f(P.WALL_H), f(sz)))
+    A("")
+    A("# 裁判进程：只有它是 Supervisor。机器人本体 supervisor FALSE —— 全自主的硬边界。")
+    A("DEF REFEREE Robot { name \"referee\" supervisor TRUE controller \"referee\"")
+    A("  controllerArgs [ ] children [ ] }")
+    A("")
+
+    # ---------------- 机器人 ----------------
+    A("DEF CAR Robot {")
+    A("  # 局部系：+X 车头，+Y 上，+Z 车右（右手系）。原点 = 四轮轴心中心，高度 = 轮轴高。")
+    A("  translation -1.10 %s -0.55" % f(P.WHEEL_R))
+    A("  rotation 0 1 0 0.6")
+    A("  name \"car\"")
+    A("  contactMaterial \"body\"")
+    A("  supervisor FALSE")
+    A("  controller \"car_controller\"")
+    A("  controllerArgs [ ]")
+    A("  children [")
+    # --- IMU ---
+    A("    # JY901S（MPU9250 内核）。按【六轴】用：只取角速度与加速度，磁力计不用 ——")
+    A("    # 车上四个直流电机 + 两块 L298N 会把地磁淹掉（选材清单第五节）。")
+    A("    # 绝对航向由侧向双 ToF 给出，不是磁力计，也不是 InertialUnit。")
+    A("    Pose { translation %s children [" % v3(P.IMU_POS))
+    A("      Gyro { name \"gyro\" }")
+    A("      Accelerometer { name \"accel\" }")
+    A("    ] }")
+    # --- ToF ---
+    for nm, d in P.TOF.items():
+        rot = "0 1 0 %s" % f(d["yaw"])
+        A("    DistanceSensor { name \"%s\" translation %s rotation %s" % (nm, v3(d["pos"]), rot))
+        A("      type \"generic\" numberOfRays %d aperture %s" % (P.TOF_RAYS, f(P.TOF_FOV)))
+        A("      lookupTable [ 0 0 0, %s %s %s, %s %s %s ]"
+          % (f(P.TOF_MIN), f(P.TOF_MIN), f(P.TOF_NOISE),
+             f(P.TOF_RANGE), f(P.TOF_RANGE), f(P.TOF_NOISE)))
+        A("      children [ Shape { appearance PBRAppearance { baseColor 0.1 0.1 0.1 }")
+        A("        geometry Box { size 0.0075 0.0182 0.0195 } } ] }")
+    # --- Camera ---
+    ax = camera_rotation(P.CAM_PITCH)
+    A("    # OpenMV Cam H7 Plus：OV5640 + 2.8 mm F2.0，HFOV 70.8°/VFOV 55.6°（选材清单）。")
+    A("    # 位姿取自 CAD 的 openmv视场范围 参考体：光心离地 %.1f mm、俯角 %.2f°。"
+      % (P.CAM_H * 1000, math.degrees(P.CAM_PITCH)))
+    A("    Camera { name \"openmv\" translation %s rotation %s" % (v3(P.CAM_POS), v3(ax[:3]) + " " + f(ax[3])))
+    A("      fieldOfView %s width %d height %d near 0.03 far 4.0 noise %s"
+      % (f(P.CAM_HFOV), P.CAM_W, P.CAM_H_PX, f(P.CAM_NOISE)))
+    A("      children [ Shape { appearance PBRAppearance { baseColor 0.05 0.05 0.06 }")
+    A("        geometry Box { size 0.010 0.035 0.035 } } ] }")
+    A("")
+    # --- 车体视觉件 ---
+    for nm, c, a, s, cs, cc, col, tr in chassis_pieces():
+        A("    # %s" % nm)
+        A("    " + box_vis(c, a, s, col, tr))
+    A("")
+    # --- 铲板 ---
+    A("    # ================= 铲板（舵机 A，STS3032）=================")
+    A("    # 铰轴 = CAD 轴#1 (128.8, 2.5)，Ø6 沿 Z。0° = CAD 落下位（最低点离地 %.2f mm）。"
+      % (P.SCOOP_LOW_H * 1000))
+    A("    HingeJoint {")
+    A("      jointParameters HingeJointParameters { axis 0 0 1 anchor %s %s 0 dampingConstant 0.0008 }"
+      % (f(P.SCOOP_PIVOT[0]), f(P.SCOOP_PIVOT[1])))
+    A("      device [")
+    A("        RotationalMotor { name \"scoop motor\" maxVelocity %s acceleration 20"
+      % f(P.SCOOP_W_MAX))
+    A("          maxTorque %s minPosition %s maxPosition %s }"
+      % (f(P.SERVO_STALL_NM), f(P.SCOOP_RANGE[0]), f(P.SCOOP_RANGE[1])))
+    A("        PositionSensor { name \"scoop sensor\" }")
+    A("      ]")
+    A("      endPoint DEF SCOOP Solid { translation %s %s 0 name \"scoop\" contactMaterial \"scoop\""
+      % (f(P.SCOOP_PIVOT[0]), f(P.SCOOP_PIVOT[1])))
+    A("        children [")
+    for c, a, s in scoop_shell():
+        A("          " + box_vis(c, a, s, "0.30 0.62 0.45"))
+    A("        ]")
+    A("        boundingObject Group { children [")
+    for c, a, s in scoop_shell():
+        A("          " + box_pose(c, a, s, geom=False))
+    A("        ] }")
+    A("        physics Physics { density -1 mass %s }" % f(P.MASS_SCOOP))
+    A("      }")
+    A("    }")
+    A("")
+    # --- 拨轮 ---
+    A("    # ================= 拨轮（舵机 B，STS3032）=================")
+    A("    # 铰轴 = CAD 轴#2 (200.58, 63.76)，离地 %.2f mm；叶尖半径 %.1f mm。"
+      % ((P.PADDLE_PIVOT[1] - G) * 1000, P.PADDLE_BLADE_R1 * 1000))
+    A("    # 0° = 叶片水平朝前；停放 %.0f°（整条叶片都在相机视场之外）。"
+      % math.degrees(P.PADDLE_PARK))
+    A("    # 叶片【柔性】：扭簧串在舵机与物块之间，能传给 10 g 物块的力由扭簧封顶。")
+    A("    # 上一版把它换成刚性板 -> 整车楔死开不动，别再换。")
+    A("    HingeJoint {")
+    A("      jointParameters HingeJointParameters { axis 0 0 1 anchor %s %s 0 dampingConstant 0.0004 }"
+      % (f(P.PADDLE_PIVOT[0]), f(P.PADDLE_PIVOT[1])))
+    A("      device [")
+    A("        RotationalMotor { name \"paddle motor\" maxVelocity %s acceleration 30"
+      % f(P.PADDLE_W_MAX))
+    A("          maxTorque %s minPosition %s maxPosition %s }"
+      % (f(P.SERVO_STALL_NM), f(P.PADDLE_RANGE[0]), f(P.PADDLE_RANGE[1])))
+    A("        PositionSensor { name \"paddle sensor\" }")
+    A("      ]")
+    A("      endPoint DEF PADDLE Solid { translation %s %s 0 name \"paddle\" contactMaterial \"blade\""
+      % (f(P.PADDLE_PIVOT[0]), f(P.PADDLE_PIVOT[1])))
+    A("        children [")
+    A("          Shape { appearance PBRAppearance { baseColor 0.10 0.40 0.82 roughness 0.6 }")
+    A("            geometry Cylinder { height %s radius %s subdivision 16 } }"
+      % (f(P.PADDLE_W), f(P.PADDLE_HUB_R)))
+    A("          HingeJoint {")
+    A("            jointParameters HingeJointParameters { axis 0 0 1 anchor %s 0 0"
+      % f(P.PADDLE_BLADE_R0))
+    A("              springConstant %s dampingConstant %s }" % (f(P.PADDLE_SPRING), f(P.PADDLE_DAMPING)))
+    A("            endPoint Solid { translation %s 0 0 name \"paddle blade\" contactMaterial \"blade\""
+      % f(P.PADDLE_BLADE_R0 + (P.PADDLE_BLADE_R1 - P.PADDLE_BLADE_R0) / 2))
+    A("              children [ Shape { appearance PBRAppearance { baseColor 0.08 0.34 0.72 roughness 0.7 }")
+    A("                geometry Box { size %s %s %s } } ]"
+      % (f(P.PADDLE_BLADE_R1 - P.PADDLE_BLADE_R0), f(P.PADDLE_BLADE_T), f(P.PADDLE_W)))
+    A("              boundingObject Box { size %s %s %s }"
+      % (f(P.PADDLE_BLADE_R1 - P.PADDLE_BLADE_R0), f(P.PADDLE_BLADE_T), f(P.PADDLE_W)))
+    A("              physics Physics { density -1 mass %s }" % f(P.MASS_PADDLE_BLADE))
+    A("            } }")
+    A("        ]")
+    A("        boundingObject Cylinder { height %s radius %s subdivision 10 }"
+      % (f(P.PADDLE_W), f(P.PADDLE_HUB_R)))
+    A("        physics Physics { density -1 mass %s damping Damping { linear 0 angular 0.02 } }"
+      % f(P.MASS_PADDLE_HUB))
+    A("      }")
+    A("    }")
+    A("")
+    # --- 推板 ---
+    A("    # ================= 卸料推板（舵机 C + m1z24 齿轮齿条）=================")
+    A("    # 行程由【齿条长度】限死：前脸只能在 X_cad -22 ~ +128 之间（%.0f mm）。"
+      % (P.PUSHER_STROKE * 1000))
+    A("    # ⚠ 储物仓 X_cad -89.8~126（216 mm），后 %.0f mm 是推不到的死区。见冲突 C5。"
+      % ((P.PUSHER_DEAD_X[1] - P.PUSHER_DEAD_X[0]) * 1000))
+    plate_cx = P.PUSHER_HOME_X - P.PUSHER_PLATE_T / 2
+    A("    SliderJoint {")
+    A("      jointParameters JointParameters { axis 1 0 0 minStop -0.002 maxStop %s dampingConstant 0.6 }"
+      % f(P.PUSHER_STROKE + 0.002))
+    A("      device [")
+    A("        LinearMotor { name \"pusher motor\" maxVelocity %s maxForce %s minPosition 0 maxPosition %s }"
+      % (f(P.PUSHER_V_MAX), f(P.PUSHER_F_STALL), f(P.PUSHER_STROKE)))
+    A("        PositionSensor { name \"pusher sensor\" }")
+    A("      ]")
+    A("      endPoint DEF PUSHER Solid { translation %s %s %s name \"pusher\" contactMaterial \"pusher\""
+      % (f(plate_cx), f(mid(*P.PUSHER_PLATE_Y)), f(mid(*P.PUSHER_PLATE_Z))))
+    A("        children [ Shape { appearance PBRAppearance { baseColor 0.94 0.45 0.10 roughness 0.65 }")
+    A("          geometry Box { size %s %s %s } } ]"
+      % (f(P.PUSHER_PLATE_T), f(P.PUSHER_PLATE_Y[1] - P.PUSHER_PLATE_Y[0]),
+         f(P.PUSHER_PLATE_Z[1] - P.PUSHER_PLATE_Z[0])))
+    A("        boundingObject Box { size %s %s %s }"
+      % (f(P.PUSHER_PLATE_T), f(P.PUSHER_PLATE_Y[1] - P.PUSHER_PLATE_Y[0]),
+         f(P.PUSHER_PLATE_Z[1] - P.PUSHER_PLATE_Z[0])))
+    A("        physics Physics { density -1 mass %s }" % f(P.MASS_PUSHER))
+    A("      }")
+    A("    }")
+    A("")
+    # --- 车轮 ---
+    A("    # ================= 四个麦轮 =================")
+    A("    # 名字与几何一致：+Z = 车右。上一版名字左右反了（Code Review 第 9 条）。")
+    for key, nm, sx, sz in (("fl", "front left", +1, -1), ("fr", "front right", +1, +1),
+                            ("rl", "rear left", -1, -1), ("rr", "rear right", -1, +1)):
+        ax_, az = sx * P.WHEEL_X, sz * P.WHEEL_Z
+        A("    HingeJoint {")
+        A("      jointParameters HingeJointParameters { axis 0 0 1 anchor %s 0 %s"
+          % (f(ax_), f(az)))
+        A("        dampingConstant 0.02 staticFriction 0.01 }")
+        A("      device [")
+        A("        RotationalMotor { name \"%s wheel motor\" maxVelocity %s maxTorque %s }"
+          % (nm, f(P.MOTOR_NOLOAD_W), f(P.MOTOR_STALL_NM)))
+        A("        PositionSensor { name \"%s wheel sensor\" }" % nm)
+        A("      ]")
+        A("      endPoint DEF WHEEL_%s Solid { translation %s 0 %s name \"%s wheel\""
+          % (key.upper(), f(ax_), f(az), nm))
+        A("        contactMaterial \"wheel-%s\"" % key)
+        A("        children [ Shape { appearance PBRAppearance { baseColor 0.10 0.10 0.12 roughness 1 }")
+        A("          geometry Cylinder { height %s radius %s subdivision 24 } } ]"
+          % (f(P.WHEEL_W), f(P.WHEEL_R)))
+        A("        boundingObject Cylinder { height %s radius %s subdivision 16 }"
+          % (f(P.WHEEL_W), f(P.WHEEL_R)))
+        A("        physics Physics { density -1 mass %s }" % f(P.MASS_WHEEL))
+        A("      }")
+        A("    }")
+    A("  ]")
+    A("  boundingObject Group { children [")
+    A("    # 碰撞体一律【只向背离物块的一侧加厚】—— ODE 对薄 Box 条件数极差，")
+    A("    # 但朝向物块的那个面位置一点没变，接触几何不受影响。")
+    for nm, c, a, s, cs, cc, col, tr in chassis_pieces():
+        A("    " + box_pose(cc, a, cs, geom=False) + "   # %s" % nm)
+    A("  ] }")
+    A("  physics Physics { density -1 mass %s centerOfMass [ %s ] }"
+      % (f(P.MASS_BODY), v3(P.COM_BODY)))
+    A("}")
+    return "\n".join(T) + "\n"
+
+
+# ---------------------------------------------------------------- 自检
+def selfcheck():
+    bad, warn = [], []
+
+    def chk(cond, msg, hard=True):
+        (bad if hard else warn).append(msg) if not cond else None
+
+    # C-A 底盘一切最低点必须高于目标区 4 mm 台面
+    clr = (P.BASE_Y[0] - G)
+    chk(clr > P.TARGET_STEP, "底板离地 %.2f mm <= 目标区台面 4 mm，开不上台面" % (clr * 1000))
+    chk(clr - P.TARGET_STEP > 0.002,
+        "底板离地仅比台面高 %.2f mm，余量 < 2 mm，上台面必刮" % ((clr - P.TARGET_STEP) * 1000), hard=False)
+    chk(P.SCOOP_LOW_H > P.TARGET_STEP,
+        "铲板落下位最低点 %.2f mm <= 台面 4 mm，卸料时会被台面顶住" % (P.SCOOP_LOW_H * 1000), hard=False)
+    # C-B 拨轮扫掠圆
+    low = (P.PADDLE_PIVOT[1] - P.PADDLE_BLADE_R1) - G
+    chk(low > 0, "拨轮扫掠圆最低点 %.2f mm 低于地面（叶尖会铲地）" % (low * 1000), hard=False)
+    # C-C 拨轮 vs 舱顶前缘 / 铲板
+    ax_, ay = P.PADDLE_PIVOT
+    for nm, pt in (("舱顶前缘", P.BIN_ROOF_FRONT),
+                   ("铲板前刃", (P.L(X=182.61), P.L(Y=-8.03))),
+                   ("铲板驼峰", (P.L(X=141.64), P.L(Y=15.02)))):
+        d = math.hypot(pt[0] - ax_, pt[1] - ay)
+        chk(d > P.PADDLE_BLADE_R1,
+            "拨轮叶片(R=%.1f)扫过%s(距轴 %.1f mm)，相差 %.1f mm —— 刚性叶片会打架"
+            % (P.PADDLE_BLADE_R1 * 1000, nm, d * 1000, (P.PADDLE_BLADE_R1 - d) * 1000), hard=False)
+    # C-D 推板
+    chk(P.PUSHER_DEAD_X[1] - P.PUSHER_DEAD_X[0] <= 0.001,
+        "储物仓后 %.0f mm 是推板够不到的死区（舱底还朝这个方向倾 1.82°）"
+        % ((P.PUSHER_DEAD_X[1] - P.PUSHER_DEAD_X[0]) * 1000), hard=False)
+    chk(P.PUSHER_TURNS <= 1.0,
+        "推板要转 %.2f 圈，STS3032 舵机模式只有 1 圈 —— 必须走电机模式 + 多圈计数"
+        % P.PUSHER_TURNS, hard=False)
+    chk(P.PUSHER_PLATE_Y[0] > P.BIN_FLOOR_FRONT[1],
+        "推板下沿低于进舱门槛，推到头会卡住舱底前缘")
+    # C-E 舱口尺寸 vs 物块
+    sill = P.BIN_FLOOR_FRONT[1] - G
+    chk(P.BIN_IN_Z[1] - P.BIN_IN_Z[0] > 1.2 * P.BLOCK_YELLOW[0], "舱内净宽不足")
+    # C-F 相机视场
+    near = P.CAM_H / math.tan(P.CAM_PITCH + math.atan(math.tan(P.CAM_HFOV / 2) * P.CAM_H_PX / P.CAM_W))
+    far = P.CAM_H / math.tan(P.CAM_PITCH - math.atan(math.tan(P.CAM_HFOV / 2) * P.CAM_H_PX / P.CAM_W))
+    near_x, far_x = P.CAM_POS[0] + near, P.CAM_POS[0] + far
+    front = P.PADDLE_PIVOT[0] + P.PADDLE_BLADE_R1
+    chk(near_x < front, "相机视场近端 %.0f mm 在车头 %.0f mm 之外 -> 车头前有盲区 %.0f mm"
+        % (near_x * 1000, front * 1000, (near_x - front) * 1000), hard=False)
+    print("--- 视场：近端 x=%.3f m（车头 x=%.3f）远端 x=%.3f m ---" % (near_x, front, far_x))
+    print("--- 额定核算：四轮额定推力 %.2f N（整车 %.2f kg -> %.3f g），附着极限 %.2f N ---"
+          % (4 * P.MOTOR_RATED_NM / P.WHEEL_R, P.MASS_TOTAL_EST,
+             4 * P.MOTOR_RATED_NM / P.WHEEL_R / (P.MASS_TOTAL_EST * 9.81),
+             0.9 * P.MASS_TOTAL_EST * 9.81))
+    print("--- 进舱门槛离地 %.1f mm；舱内 %.0f(宽) x %.0f(高) mm ---"
+          % (sill * 1000, (P.BIN_IN_Z[1] - P.BIN_IN_Z[0]) * 1000,
+             (P.BIN_ROOF_REAR[1] - P.BIN_FLOOR_REAR[1]) * 1000))
+    for m in warn:
+        print("[风险] " + m)
+    for m in bad:
+        print("[不合格] " + m)
+    return not bad
+
+
+if __name__ == "__main__":
+    ok = selfcheck()
+    if "--check" not in sys.argv:
+        OUT.parent.mkdir(parents=True, exist_ok=True)
+        OUT.write_text(build(), encoding="utf-8", newline="\n")
+        print("已生成 %s（%d 行）" % (OUT, len(build().splitlines())))
+    sys.exit(0 if ok else 1)
