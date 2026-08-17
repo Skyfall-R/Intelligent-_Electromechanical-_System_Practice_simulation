@@ -143,6 +143,9 @@ PADDLE_HUB_R = 0.0045
 PADDLE_BLADE_R0 = 0.0043         # 叶根半径
 PADDLE_BLADE_R1 = 0.0825         # 叶尖半径（CAD 实测 82.5）
 PADDLE_BLADE_T = 0.003
+# 碰撞体比实件厚一倍：3 mm 的薄板在 ODE 里会被高速接触穿透（用户看到叶片扎进墙里）。
+# 加厚只往【背离物块】的一侧长，朝向物块那个面位置不变。
+PADDLE_BLADE_T_COL = 0.006
 PADDLE_ANGLE_CAD = radians(-32.9)
 # 0° = 叶片水平朝前。−90° = 正下（叶尖 h=-0.84，⚠ 低于地面，见冲突 C3）
 PADDLE_PARK = radians(-60.0)     # 停放角：整条叶片都在相机视场之外（算式见文档）

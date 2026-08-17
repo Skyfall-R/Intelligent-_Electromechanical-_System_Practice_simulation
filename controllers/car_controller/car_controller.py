@@ -219,17 +219,27 @@ class Rig:
 class Patrol:
     """只用【三路 ToF + 陀螺 + 编码器】把车开起来，全程没有真值。
 
-    这不是完整算法，是把底盘和传感器链路一次跑通：
-      · 侧向双 ToF 同侧、前后错开 215 mm -> 两读数之差 / 215 = 车相对左墙的偏角，
-        这就是绝对航向，用来压住陀螺积分漂移（选材清单第四节的原设计）。
-      · 后向 ToF 给纵向位置。
-      · 车上【没有前向传感器】（HC-SR04 是备用件、终稿 CAD 里没有），
-        所以"前面还有多远"只能靠 场地长 - 后向读数 - 车头长 推出来，
-        误差直接吃场地尺寸误差。这是构型的固有限制，写在这里免得以后当 bug 查。
+    上一版为什么会"横冲直撞"（car.log 逐条对得上）：
+      · 每段起步 1.4 s 就把墙顶住（超额定 0.8 s 触发），
+      · 然后【被墙卡着原地转】—— 车被顶死转不动，陀螺积不出 90°，
+        每个 turn 都跑满 8 s 超时，出来接着往同一面墙撞。
+    这一版三条改动：**先倒车脱离再转**、**转不动就再退**、**指令限斜率不再一上来就堵转**。
+
+    传感器能给什么、不能给什么（构型固有，别当 bug 查）：
+      · 侧向双 ToF 同侧前后错开 215 mm -> 两读数之差 / 基线 = 相对左墙偏角 = 绝对航向；
+      · 后向 ToF 给纵向位置；
+      · **没有前向传感器**（HC-SR04 是备用件，终稿 CAD 没有），
+        前方余量只能用 场地短边 - 后向读数 - 车头长 保守反推，
+        真正撞上只能靠【电机超额定】当碰撞开关 —— 这就是选材清单里微动开关的位置。
     """
-    V = 0.25
-    TURN_W = 1.0
-    MARGIN = 0.30                      # 车头离前墙这么近就掉头
+    V = 0.22
+    V_BACK = 0.14
+    TURN_W = 1.2
+    MARGIN = 0.28              # 估计车头离墙这么近就提前掉头
+    SEG_MAX_M = 1.10           # 一段最多走这么远
+    BACK_M = 0.16              # 每次脱离倒这么远
+    STALL_TRIP = 0.4           # 超额定这么久就当撞上了
+    TURN_STUCK_S = 1.2         # 转这么久没进展就是被卡住
 
     def __init__(self, hal):
         self.h = hal
@@ -238,16 +248,34 @@ class Patrol:
         self.gbias = 0.0
         self._gs, self._gn = 0.0, 0
         self.yaw = 0.0
-        self.turns = 0
+        self.seg = 0
         self.entered = False
+        self.x0 = 0.0
+        self.yaw_mark = 0.0
+        self.mark_t = 0.0
         self.front_len = P.PADDLE_PIVOT[0] + P.PADDLE_BLADE_R1
 
+    def odo(self):
+        a = self.h.wheel_angles()
+        return sum(a.values()) / 4.0 * P.WHEEL_R
+
     def wall_heading(self):
-        """侧向双 ToF 同测左墙 -> 相对墙面的偏角(rad)。任一路超量程返回 None。"""
         a, b = self.h.tof("left_front"), self.h.tof("left_rear")
         if a is None or b is None:
             return None
         return math.atan2(a - b, P.TOF_BASELINE)
+
+    def front_clear(self):
+        """保守估计车头前方余量。场地短边 2.0 m 打底，宁可早转也不要撞。"""
+        rear = self.h.tof("rear")
+        if rear is None:
+            return None
+        return min(P.ARENA_X, P.ARENA_Z) - rear - self.front_len
+
+    def tof_str(self):
+        return " ".join(
+            "%s=%s" % (k, "超量程" if v is None else "%.0f" % (v * 1000))
+            for k, v in ((k, self.h.tof(k)) for k in ("left_front", "left_rear", "rear")))
 
     def go(self, st):
         self.st = st
@@ -269,11 +297,9 @@ class Patrol:
             if t - self.t0 > 3.0:
                 self.gbias = self._gs / max(1, self._gn)
                 self.yaw = 0.0
-                tofs = [h.tof(k) for k in ("left_front", "left_rear", "rear")]
                 wh = self.wall_heading()
-                log(t, "零偏 %.4f deg/s | ToF 左前=%s 左后=%s 后=%s | 墙面偏角=%s"
-                    % (math.degrees(self.gbias),
-                       *["%.0f mm" % (v * 1000) if v is not None else "超量程" for v in tofs],
+                log(t, "零偏 %.4f deg/s | ToF %s | 墙面偏角 %s"
+                    % (math.degrees(self.gbias), self.tof_str(),
                        "无" if wh is None else "%.1f deg" % math.degrees(wh)))
                 self.go("run")
 
@@ -281,22 +307,35 @@ class Patrol:
             if not self.entered:
                 self.entered = True
                 self.yaw = 0.0
-                log(t, "巡场第 %d 段：直行 %.2f m/s，陀螺压航向" % (self.turns + 1, self.V))
-            if h.stall_seconds() > 0.8:
-                log(t, "⚠ 连续 %.2f s 超额定扭矩，主动松手并掉头（真车会烧电机）"
-                    % h.stall_seconds())
-                h.brake()
-                self.go("turn")
-                return True
+                self.x0 = self.odo()
+                self.seg += 1
+                log(t, "第 %d 段直行 %.2f m/s | ToF %s" % (self.seg, self.V, self.tof_str()))
+            d = self.odo() - self.x0
             h.drive(self.V, 0.0, max(-1.0, min(1.0, -2.0 * self.yaw)))
-            rear = h.tof("rear")
-            if rear is not None and (P.ARENA_X - rear - self.front_len) < self.MARGIN:
-                log(t, "后向 ToF %.0f mm -> 估计车头离前墙 %.0f mm，掉头"
-                    % (rear * 1000, (P.ARENA_X - rear - self.front_len) * 1000))
-                h.brake()
-                self.go("turn")
-            elif t - self.t0 > 20.0:
-                log(t, "本段跑满 20 s，掉头")
+            fc = self.front_clear()
+            if h.stall_seconds() > self.STALL_TRIP:
+                log(t, "撞上了（连续 %.2f s 超额定扭矩，当碰撞开关用）—— 倒车脱离"
+                    % h.stall_seconds())
+                self.go("backoff")
+            elif fc is not None and fc < self.MARGIN:
+                log(t, "后向 ToF 推出车头余量 %.0f mm < %.0f mm，提前掉头（没撞）"
+                    % (fc * 1000, self.MARGIN * 1000))
+                self.go("backoff")
+            elif d > self.SEG_MAX_M:
+                log(t, "本段已走 %.2f m，掉头" % d)
+                self.go("backoff")
+            elif t - self.t0 > 25.0:
+                log(t, "本段跑满 25 s（可能在原地打滑），掉头")
+                self.go("backoff")
+
+        elif self.st == "backoff":
+            if not self.entered:
+                self.entered = True
+                self.x0 = self.odo()
+                log(t, "倒车 %.0f mm 脱离（被墙顶着是转不动的，上一版就死在这）"
+                    % (self.BACK_M * 1000))
+            h.drive(-self.V_BACK, 0.0, 0.0)
+            if self.x0 - self.odo() > self.BACK_M or t - self.t0 > 3.0:
                 h.brake()
                 self.go("turn")
 
@@ -304,22 +343,23 @@ class Patrol:
             if not self.entered:
                 self.entered = True
                 self.yaw = 0.0
-                log(t, "原地左转 90 度（陀螺积分定角；麦轮平移与旋转不同时发）")
+                self.yaw_mark = 0.0
+                self.mark_t = t
+                log(t, "原地左转 90 度（麦轮平移与旋转不同时发）")
             h.drive(0.0, 0.0, self.TURN_W)
-            if self.yaw > math.pi / 2 or t - self.t0 > 8.0:
+            if abs(self.yaw - self.yaw_mark) > math.radians(5):
+                self.yaw_mark = self.yaw
+                self.mark_t = t
+            if self.yaw > math.pi / 2:
                 h.brake()
-                self.turns += 1
-                self.go("run" if self.turns < 12 else "done")
+                log(t, "转到 %.1f deg，继续" % math.degrees(self.yaw))
+                self.go("run")
+            elif t - self.mark_t > self.TURN_STUCK_S:
+                log(t, "⚠ 转了 %.1f s 才 %.1f deg —— 判定被卡住，再退一次"
+                    % (t - self.t0, math.degrees(self.yaw)))
+                h.brake()
+                self.go("backoff")
 
-        elif self.st == "done":
-            h.brake()
-            if not self.entered:
-                self.entered = True
-                log(t, "巡场结束。" + h.report().replace("\n", "\n            "))
-                log(t, "现在怠速待命 —— 车静止是【正常结束】，不是卡死。")
-            if t - self.t0 > 5.0:
-                self.t0 = t
-                log(t, "怠速中（整局跑满 600 s 才收局）")
         return True
 
 

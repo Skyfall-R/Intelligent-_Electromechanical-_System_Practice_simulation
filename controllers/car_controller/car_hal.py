@@ -89,6 +89,7 @@ class CarHAL:
         self._ei = {w: 0.0 for w in WHEELS}          # 每轮速度环积分项
         self._duty = {w: 0.0 for w in WHEELS}
         self._stall_s = 0.0
+        self._cmd = [0.0, 0.0, 0.0]                  # 已限斜率的车速指令 (vx, vy, wz)
 
         # ---- 舵机 ----
         self.sv, self.svs = {}, {}
@@ -123,6 +124,14 @@ class CarHAL:
         self._gbias = math.radians(P.GYRO_BIAS_DPS) * (2 * self.rng.u() - 1)
         self._abias = tuple(P.ACC_BIAS_MS2 * (2 * self.rng.u() - 1) for _ in range(3))
 
+        # ---- 上电姿态 ----
+        # 拨轮零位是【叶片水平朝前】，叶尖伸到车前 82.5 mm、离地 81.7 mm。
+        # 任何模式只要不主动摆它，它就一直那么伸着往墙里扎 —— 用户看到的穿模就是这个。
+        # 所以上电立刻收到停放角，由 HAL 负责，不指望每个任务都记得。
+        self.servo("paddle", P.PADDLE_PARK, speed=P.PADDLE_W_MAX)
+        self.servo("scoop", 0.0, speed=P.SCOOP_W_MAX)
+        self.servo("pusher", 0.0, speed=P.PUSHER_V_MAX)
+
         # ---- 额定监视 ----
         self.mon = {"wheel": _Monitor(P.MOTOR_RATED_NM, P.MOTOR_STALL_NM,
                                       P.MOTOR_RATED_A, P.MOTOR_KT, P.MOTOR_NOLOAD_A),
@@ -140,8 +149,9 @@ class CarHAL:
             a = self.ws[w].getValue()
             self._omega[w] = (a - self._last_ang[w]) / self.dt
             self._last_ang[w] = a
-            self.mon["wheel"].sample(self.wm[w].getTorqueFeedback(), self.dt)
+        # 四个轮子只按【一个时间片】记超额定时长，否则累计值会是真实值的 4 倍
         tq = max(abs(self.wm[w].getTorqueFeedback() or 0.0) for w in WHEELS)
+        self.mon["wheel"].sample(tq, self.dt)
         self._stall_s = self._stall_s + self.dt if tq > P.MOTOR_RATED_NM else 0.0
         for k, m in self.sv.items():
             try:
@@ -173,11 +183,21 @@ class CarHAL:
     # 就是这个弱 P 造成的（不是物理、不是电机）。
     KP_W = 0.35
     KI_W = 1.5
+    A_LIN = 0.6                      # m/s²，指令端限加速度
+    A_ANG = 4.0                      # rad/s²
 
     def drive(self, vx, vy=0.0, wz=0.0):
         """期望车速 -> 麦轮逆解 -> 每轮速度环 PI -> 占空比。
         ⚠ 上一版实测结论保留：麦轮的各向异性摩擦近似【不能同时给平移和旋转】，
         三轴同时发指令时合成运动只剩约 50%。所以平移和旋转要分开发。"""
+        # 指令限斜率。上一版直接阶跃到 0.25 m/s，PI 立刻把占空比打满 ->
+        # 每次起步都是 100% 堵转扭矩（实测超额定占了 3/4 的时间）。真车这样会烧。
+        lim = (self.A_LIN * self.dt, self.A_LIN * self.dt, self.A_ANG * self.dt)
+        tgt = (vx, vy, wz)
+        for i in range(3):
+            d = tgt[i] - self._cmd[i]
+            self._cmd[i] += max(-lim[i], min(lim[i], d))
+        vx, vy, wz = self._cmd
         duty = {}
         for w in WHEELS:
             cx, cy, cw = _IK[w]
@@ -197,6 +217,7 @@ class CarHAL:
         return self._stall_s
 
     def brake(self):
+        self._cmd = [0.0, 0.0, 0.0]
         for w in WHEELS:
             self._ei[w] = 0.0
         self.set_wheel_duty([0, 0, 0, 0])

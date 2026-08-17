@@ -175,7 +175,7 @@ DEF CAR Robot {
               springConstant 0.12 dampingConstant 0.006 }
             endPoint Solid { translation 0.0434 0 0 name "paddle blade" contactMaterial "blade"
               children [  ]
-              boundingObject Box { size 0.0782 0.003 0.106 }
+              boundingObject Box { size 0.0782 0.006 0.106 }
               physics Physics { density -1 mass 0.014 }
             } }
         ]

@@ -415,7 +415,7 @@ def build():
       "Shape { appearance PBRAppearance { baseColor 0.08 0.34 0.72 roughness 0.7 } geometry Box { size %s %s %s } }"
       % (f(P.PADDLE_BLADE_R1 - P.PADDLE_BLADE_R0), f(P.PADDLE_BLADE_T), f(P.PADDLE_W))))
     A("              boundingObject Box { size %s %s %s }"
-      % (f(P.PADDLE_BLADE_R1 - P.PADDLE_BLADE_R0), f(P.PADDLE_BLADE_T), f(P.PADDLE_W)))
+      % (f(P.PADDLE_BLADE_R1 - P.PADDLE_BLADE_R0), f(P.PADDLE_BLADE_T_COL), f(P.PADDLE_W)))
     A("              physics Physics { density -1 mass %s }" % f(P.MASS_PADDLE_BLADE))
     A("            } }")
     A("        ]")
