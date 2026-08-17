@@ -237,7 +237,10 @@ class Auto:
     V_APPROACH = 0.10
     W_TURN = 1.2
     ROW_PITCH = 0.60
-    WALL_KEEP = 0.28              # 位姿算出来的墙距下限，不靠撞
+    WALL_KEEP = P.WALL_KEEP       # 车头长 + 85 mm。上一版取 0.28 < 车头长 0.297，
+                                  # "减速"发生时鼻子已经进墙了 —— 卡墙的直接原因
+    JAM_S = 6.0                   # 位姿这么久没动就判卡住
+    JAM_MM = 0.030
     DOCK_AT_S = 300.0             # 比赛过半先回仓卸一次（选材清单第六节：不计数就用时间代替）
     CAPACITY = 4
 
@@ -304,6 +307,9 @@ class Auto:
         for s in self.seen:
             if s[3] >= P.INTAKE_MAX_RETRY:
                 continue
+            # 贴墙 12 cm 以内的够不着（车头本身就有 297 mm），跳过免得一头撞上去
+            if (P.ARENA_X / 2 - abs(s[1]) < 0.12) or (P.ARENA_Z / 2 - abs(s[2]) < 0.12):
+                continue
             score = (3.0 if s[0] == "red" else 2.0) - 1.2 * math.hypot(s[1] - x, s[2] - z) - 2.0 * s[3]
             if score > bs:
                 bs, best = score, s
@@ -322,21 +328,25 @@ class Auto:
         return False
 
     def drive_to(self, tx, tz, v, tol=0.05):
-        """开到目标点。大角度先转，直行时只做小幅航向修正。"""
+        """开到目标点。返回 done / moving / blocked。大角度先原地转。"""
         x, z, th = self.loc.pose()
         d = math.hypot(tx - x, tz - z)
         if d < tol:
             self.h.brake()
-            return True
+            return "done"
         want = math.atan2(-(tz - z), tx - x)
         err = wrap_pi(want - th)
         if abs(err) > math.radians(20):
             self.h.drive(0.0, 0.0, max(-self.W_TURN, min(self.W_TURN, 2.2 * err)))
-            return False
+            return "moving"
         clear = self.loc.wall_clearance()
-        vv = min(v, max(0.04, (clear - self.WALL_KEEP) * 0.8))
-        self.h.drive(vv, 0.0, max(-0.25, min(0.25, 1.6 * err)))
-        return False
+        if clear < self.WALL_KEEP:
+            self.h.brake()
+            return "blocked"          # 【硬停】。上一版留了 0.04 m/s 的下限，
+                                      # 于是永远在慢慢往墙里钻，停不下来
+        vv = min(v, (clear - self.WALL_KEEP) * 1.2)
+        self.h.drive(max(0.03, vv), 0.0, max(-0.25, min(0.25, 1.6 * err)))
+        return "moving"
 
     # ------------------------------------------------------------ 主状态机
     def run(self):
@@ -364,6 +374,20 @@ class Auto:
 
         self.see()
 
+        # 卡死看门狗：位姿 6 s 内没动过就强制脱离。任何"等条件"的状态都必须有这一层，
+        # 否则一旦顶住就永远等下去（交接文档里点名的第一类坑）。
+        px, pz, _ = self.loc.pose()
+        if not hasattr(self, "_jx"):
+            self._jx, self._jt = (px, pz), t
+        if math.hypot(px - self._jx[0], pz - self._jx[1]) > self.JAM_MM:
+            self._jx, self._jt = (px, pz), t
+        elif t - self._jt > self.JAM_S and self.st not in ("evade", "intake", "unload"):
+            log(t, "位姿 %.0f s 内只动了 <%.0f mm，判定卡住，强制脱离"
+                % (self.JAM_S, self.JAM_MM * 1000))
+            self._jt = t
+            self.go("evade")
+            return True
+
         if self.st == "search":
             if not self.entered:
                 self.entered = True
@@ -374,7 +398,8 @@ class Auto:
                 self.target = tgt
                 log(t, "选定目标 %s (%.2f, %.2f)" % (tgt[0], tgt[1], tgt[2]))
                 self.go("approach")
-            elif self.drive_to(self.wp[0], self.wp[1], self.V_CRUISE, tol=0.10) or t - self.t0 > 40:
+            elif self.drive_to(self.wp[0], self.wp[1], self.V_CRUISE,
+                               tol=0.10) in ("done", "blocked") or t - self.t0 > 40:
                 self.row += 1
                 self.wp = self.next_waypoint()
                 self.t0 = t
@@ -388,18 +413,25 @@ class Auto:
             # 停在物块前 0.20 m —— 让物块正好落在铲板前刃与叶尖之间
             x, z, th = self.loc.pose()
             d = math.hypot(s[1] - x, s[2] - z)
-            stop = 0.20 + self.front_offset()
+            stop = P.INTAKE_DOCK_X
             if not self.entered:
                 self.entered = True
                 log(t, "接近 %s：当前距离 %.2f m，停在 %.2f m 处" % (s[0], d, stop))
             if h.stall_seconds() > 0.4:
-                log(t, "接近途中撞到东西，退开重来")
+                log(t, "接近途中顶住了，退开重来")
                 self.go("evade")
             elif d <= stop or t - self.t0 > 25:
                 h.brake()
+                log(t, "到达进料位：物块在车体 x=%.3f m（甜点 %.3f m）" % (d, stop))
                 self.go("intake")
             else:
-                self.drive_to(s[1], s[2], self.V_APPROACH if d < 0.5 else self.V_CRUISE, tol=stop)
+                r = self.drive_to(s[1], s[2],
+                                  self.V_APPROACH if d < 0.5 else self.V_CRUISE, tol=stop)
+                if r == "blocked":
+                    log(t, "目标够不着（墙距 %.0f mm < 下限 %.0f mm），放弃这一个"
+                        % (self.loc.wall_clearance() * 1000, self.WALL_KEEP * 1000))
+                    s[3] = P.INTAKE_MAX_RETRY
+                    self.go("search")
 
         elif self.st == "intake":
             h.brake()
@@ -419,12 +451,28 @@ class Auto:
                     self.go("search")
 
         elif self.st == "evade":
+            # 退到【位姿真的退出来了】才算完，不是退够时间就算完。
+            # 顶死时轮子空转、按时间算根本没脱离 —— 上一版就在这里反复循环。
             if not self.entered:
                 self.entered = True
-                self.x0 = 0.0
-            h.drive(-0.12, 0.0, 0.0)
-            if t - self.t0 > 1.2:
+                self.p0 = self.loc.pose()[:2]
+                self.evades = getattr(self, "evades", 0) + 1
+                log(t, "脱离第 %d 次：先倒退 140 mm，再转开" % self.evades)
+            x0, z0, _ = self.loc.pose()
+            moved = math.hypot(x0 - self.p0[0], z0 - self.p0[1])
+            if moved < 0.14 and t - self.t0 < 3.0:
+                h.drive(-0.14, 0.0, 0.0)
+            elif t - self.t0 < 3.0 + math.pi / 2 / self.W_TURN + 0.6:
+                h.drive(0.0, 0.0, self.W_TURN)
+            else:
                 h.brake()
+                if moved < 0.05 and self.evades >= 3:
+                    log(t, "连退 3 次都没脱离（只退了 %.0f mm），把当前目标标为够不着"
+                        % (moved * 1000))
+                    if self.target is not None:
+                        self.target[3] = P.INTAKE_MAX_RETRY
+                    self.evades = 0
+                log(t, "脱离完成，实际退了 %.0f mm，回到搜索" % (moved * 1000))
                 self.go("search")
 
         elif self.st == "dock":
@@ -437,7 +485,8 @@ class Auto:
                 self.docked = False
                 log(t, "回仓：先到集结点 (%.2f, %.2f)，再斜 45° 顶进角落" % (ax, az))
             if not self.docked:
-                if self.drive_to(ax, az, self.V_CRUISE, tol=0.08) or t - self.t0 > 40:
+                if self.drive_to(ax, az, self.V_CRUISE,
+                                  tol=0.08) in ("done", "blocked") or t - self.t0 > 40:
                     self.docked = True
                     self.t0 = t
             else:

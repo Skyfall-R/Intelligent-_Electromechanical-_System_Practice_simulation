@@ -336,3 +336,18 @@ INTAKE_STALL_S = 0.25            # 超上限持续这么久就判卡料
 INTAKE_MAX_RETRY = 3             # 同一个物块最多试这么多次
 INTAKE_SWEEP_LO = radians(-140)  # 叶片扫到最里（越过铲板驼峰）
 INTAKE_APPROACH_MM = 0.0         # approach 的余量由视觉给，不写死
+
+
+# ============================================================ 15. 接近与避障的两个关键距离
+# 【进料甜点】物块必须落在 铲板前刃(x=0.197) 与 停放叶尖(x=0.256) 之间，
+# 取中点。上一版写成 0.20 + 车头长 = 0.497 m —— 车停在物块半米外就开始扫，
+# 叶片扫的是空气，所以进料一次都没成过。
+SCOOP_LIP_X = L(X=182.61)
+PADDLE_TIP_PARK_X = PADDLE_PIVOT[0] + PADDLE_BLADE_R1 * __import__("math").cos(PADDLE_PARK)
+INTAKE_DOCK_X = (SCOOP_LIP_X + PADDLE_TIP_PARK_X) / 2
+
+# 【墙距下限】wall_clearance 是从【车体原点】沿车头方向量到墙的距离，
+# 而车头最前点本身就在原点前 0.000 m。所以下限必须 > 车头长，否则"减速"发生时
+# 鼻子已经进墙了 —— 上一版取 0.28 < 0.297，正是卡墙的直接原因。
+CAR_FRONT_X = PADDLE_PIVOT[0] + PADDLE_BLADE_R1
+WALL_KEEP = CAR_FRONT_X + 0.085

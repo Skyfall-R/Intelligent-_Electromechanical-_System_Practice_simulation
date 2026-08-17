@@ -562,8 +562,17 @@ def selfcheck():
     print("--- 进舱门槛离地 %.1f mm；舱内 %.0f(宽) x %.0f(高) mm ---"
           % (sill * 1000, (P.BIN_IN_Z[1] - P.BIN_IN_Z[0]) * 1000,
              (P.BIN_ROOF_REAR[1] - P.BIN_FLOOR_REAR[1]) * 1000))
-    for m in warn:
-        print("[风险] " + m)
+    A_GROUP = ("铲板落下位最低点", "推板要转", "储物仓后")     # 仿真已绕过
+    a = [m for m in warn if any(k in m for k in A_GROUP)]
+    b_ = [m for m in warn if m not in a]
+    if b_:
+        print("[B 组·实机必炸，要改 CAD] 详见 CAD改动清单.md")
+        for m in b_:
+            print("   " + m)
+    if a:
+        print("[A 组·仿真已绕过]")
+        for m in a:
+            print("   " + m)
     for m in bad:
         print("[不合格] " + m)
     return not bad

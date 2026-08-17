@@ -89,6 +89,8 @@ class CarHAL:
         self._ei = {w: 0.0 for w in WHEELS}          # 每轮速度环积分项
         self._duty = {w: 0.0 for w in WHEELS}
         self._stall_s = 0.0
+        self._fold = False            # 电子熔断是否已动作
+        self._fold_s = 0.0
         self._cmd = [0.0, 0.0, 0.0]                  # 已限斜率的车速指令 (vx, vy, wz)
 
         # ---- 舵机 ----
@@ -160,6 +162,15 @@ class CarHAL:
         tq = max(abs(self.wm[w].getTorqueFeedback() or 0.0) for w in WHEELS)
         self.mon["wheel"].sample(tq, self.dt)
         self._stall_s = self._stall_s + self.dt if tq > P.MOTOR_RATED_NM else 0.0
+        # 电子熔断：连续超额定 1 s 就把可用扭矩折返到额定，直到回落 0.5 s 才恢复。
+        # 依据是你定的硬约束（超额定会烧）+ 材料说明里 L298N 单桥 2A、电源轨 2A 保险丝。
+        # 上一版没有这条，实测 205 s 里有 165 s 顶在 100% 堵转 —— 真车早烧了。
+        if not self._fold and self._stall_s > 1.0:
+            self._fold, self._fold_s = True, self.t
+        elif self._fold and tq < P.MOTOR_RATED_NM:
+            self._fold_s = self._fold_s if tq >= P.MOTOR_RATED_NM else self._fold_s
+            if self.t - self._fold_s > 0.5 and self._stall_s == 0.0:
+                self._fold = False
         for k, m in self.sv.items():
             try:
                 self.mon["servo"].sample(m.getTorqueFeedback(), self.dt)
@@ -179,7 +190,8 @@ class CarHAL:
             om = self._omega[w]
             # 直流电机稳态模型：i = (V·duty − ke·ω)/R，T = kt·i
             i = (P.MOTOR_V * d - P.MOTOR_KE * om) / P.MOTOR_R_OHM
-            T = max(-P.MOTOR_STALL_NM, min(P.MOTOR_STALL_NM, P.MOTOR_KT * i))
+            cap = P.MOTOR_RATED_NM if self._fold else P.MOTOR_STALL_NM
+            T = max(-cap, min(cap, P.MOTOR_KT * i))
             m = self.wm[w]
             m.setAvailableTorque(abs(T))
             m.setVelocity(P.MOTOR_NOLOAD_W if T >= 0 else -P.MOTOR_NOLOAD_W)
@@ -211,10 +223,16 @@ class CarHAL:
             wt = (cx * vx + cy * vy + cw * wz) / P.WHEEL_R      # 目标轮角速度
             ff = P.MOTOR_KE * wt / P.MOTOR_V                    # 空载前馈
             e = wt - self._omega[w]
-            self._ei[w] += e * self.dt
+            # 轮子被顶死（指令大、实际不转）时【不许再积】，否则四个轮的积分各自饱和
+            # 到 ±1 互相打架 —— 用户截图里 duty=[-1,+1,-1,-1] 就是这么来的。
+            jam = abs(wt) > 1.0 and abs(self._omega[w]) < 0.25 * abs(wt)
+            if not jam:
+                self._ei[w] += e * self.dt
+            else:
+                self._ei[w] *= 0.90                             # 卡住就慢慢泄掉
             d = ff + self.KP_W * e + self.KI_W * self._ei[w]
-            if abs(d) > 1.0:                                    # 抗积分饱和
-                self._ei[w] -= e * self.dt
+            if abs(d) > 1.0:
+                self._ei[w] -= (e * self.dt if not jam else 0.0)
                 d = max(-1.0, min(1.0, d))
             duty[w] = d
         self.set_wheel_duty(duty)
@@ -236,6 +254,19 @@ class CarHAL:
 
     def wheel_rates(self):
         return dict(self._omega)
+
+    def body_velocity(self):
+        """四轮编码器 -> 车体速度 (vx, vy, wz)。麦轮正解，与 _IK 互为逆。"""
+        w = self._omega
+        R = P.WHEEL_R
+        fl, fr, rl, rr = (w["front left"], w["front right"], w["rear left"], w["rear right"])
+        return (R / 4 * (fl + fr + rl + rr),
+                R / 4 * (fl - fr - rl + rr),
+                R / (4 * _L) * (-fl + fr - rl + rr))
+
+    def folded(self):
+        """电子熔断是否已动作（可用扭矩被折返到额定）。"""
+        return self._fold
 
     # ------------------------------------------------------------ 舵机
     def servo(self, name, pos, speed=None):
@@ -325,8 +356,9 @@ class CarHAL:
         m = self.mon["wheel"]
         line("扭矩 峰值 %.4f N·m = %.0f%% 额定" % (m.peak, 100 * m.peak / m.rated),
              0xFF8844 if m.peak > m.rated else 0x00FF88)
-        line("超额定累计 %.1f s  连续 %.2f s" % (m.over_s, self._stall_s),
-             0xFF8844 if self._stall_s > 0.5 else 0x00FF88)
+        line("超额定累计 %.1f s  连续 %.2f s%s" % (m.over_s, self._stall_s,
+             "  [熔断:扭矩已折返额定]" if self._fold else ""),
+             0xFF4444 if self._fold else (0xFF8844 if self._stall_s > 0.5 else 0x00FF88))
 
     # ------------------------------------------------------------ 收尾
     def report(self):
