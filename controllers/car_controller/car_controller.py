@@ -596,15 +596,23 @@ class Auto:
                 self.intake.start()
             self.intake.run()
             if self.intake.st == "verify" and not self._vfed:
-                self._vfed = True
+                # ⚠ 这一步【只有真拿到相机帧才算数】。上一版把 _vfed 置 True 放在
+                # detect() 之前，如果这一步正好没有新帧（相机 32 ms 一帧、控制 12 ms 一步，
+                # 三步里有两步拿不到），vision_gone 就永远是 None，
+                # intake 的 verify 会一直等下去 —— 实测整局 600 s 里有 635 s 卡在这儿一动不动。
                 det = self.eye.detect()
                 if det is not None:
+                    self._vfed = True
                     near = [q for q in det if q[4] < 0.35]
                     self.intake.vision_gone = (len(near) == 0)
                     log(t, "视觉复核：车头 0.35 m 内 %d 个色块 -> %s"
                         % (len(near), "已收进去" if not near else "还在原地"))
             if self.intake.st != "verify":
                 self._vfed = False
+            if t - self.t0 > 40.0 and self.intake.busy():
+                log(t, "进料 40 s 还没收尾（多半是复核帧一直没等到），强制判失败并继续")
+                self.intake.vision_gone = False
+                self.intake.st = "fail"
             if not self.intake.busy():
                 if self.intake.done_ok:
                     self.got += 1
