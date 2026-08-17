@@ -35,6 +35,9 @@ MODE = os.environ.get("MODE", "rig")
 N_CYCLES = int(os.environ.get("N_CYCLES", "4"))
 
 
+HEARTBEAT_S = 1.0
+
+
 def log(t, s):
     print("[CAR %7.2f] %s" % (t, s))
     sys.stdout.flush()
@@ -248,7 +251,17 @@ def main():
         log(0.0, "未知 MODE=%s（现在支持 rig / drivecal）" % MODE)
         return
     task = task(hal)
+    nxt = 0.0
     while hal.step():
+        if hal.t >= nxt:
+            nxt = hal.t + HEARTBEAT_S
+            rates = hal.wheel_rates()
+            odo = sum(hal.wheel_angles().values()) / 4 * P.WHEEL_R
+            log(hal.t, "心跳 state=%-6s 里程=%7.3f m 轮速=[%s] rad/s 峰值扭矩=%.4f N·m (%.0f%%额定)"
+                % (getattr(task, "st", MODE), odo,
+                   " ".join("%5.2f" % rates[w] for w in ("front left", "front right",
+                                                         "rear left", "rear right")),
+                   hal.mon["wheel"].peak, 100 * hal.mon["wheel"].peak / P.MOTOR_RATED_NM))
         if not task.run():
             break
     print(hal.report())

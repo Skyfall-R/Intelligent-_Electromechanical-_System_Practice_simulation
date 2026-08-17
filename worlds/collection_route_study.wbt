@@ -119,32 +119,8 @@ DEF CAR Robot {
       children [ Shape { appearance PBRAppearance { baseColor 0.05 0.05 0.06 }
         geometry Box { size 0.010 0.035 0.035 } } ] }
 
-    # 底板
-    Pose { translation 0.0571 -0.0228 0 children [ Shape { appearance PBRAppearance { baseColor 0.72 0.76 0.80 roughness 0.7 metalness 0 } geometry Box { size 0.3942 0.004 0.24 } } ] }
-    # 左侧板
-    Pose { translation 0 0.0217 -0.053 children [ Shape { appearance PBRAppearance { baseColor 0.85 0.88 0.92 roughness 0.7 transparency 0.55 metalness 0 } geometry Box { size 0.28 0.085 0.004 } } ] }
-    # 右侧板
-    Pose { translation 0 0.0217 0.053 children [ Shape { appearance PBRAppearance { baseColor 0.85 0.88 0.92 roughness 0.7 transparency 0.55 metalness 0 } geometry Box { size 0.28 0.085 0.004 } } ] }
-    # 舱底
-    Pose { translation -0.002527 -0.014429 0 rotation 0 0 1 0.031748 children [ Shape { appearance PBRAppearance { baseColor 0.78 0.80 0.84 roughness 0.7 metalness 0 } geometry Box { size 0.275339 0.004 0.11 } } ] }
-    # 舱顶
-    Pose { translation 0.002495 0.057404 0 rotation 0 0 1 0.034912 children [ Shape { appearance PBRAppearance { baseColor 0.80 0.84 0.90 roughness 0.7 transparency 0.55 metalness 0 } geometry Box { size 0.275318 0.004 0.11 } } ] }
-    # 顶盖
-    Pose { translation 0 0.0662 0 children [ Shape { appearance PBRAppearance { baseColor 0.75 0.85 0.95 roughness 0.7 transparency 0.72 metalness 0 } geometry Box { size 0.28 0.004 0.2 } } ] }
-    # 电池仓
-    Pose { translation -0.108 0.01175 -0.0077 children [ Shape { appearance PBRAppearance { baseColor 0.35 0.38 0.45 roughness 0.7 metalness 0 } geometry Box { size 0.0644 0.0568 0.081 } } ] }
-    # 左立柱
-    Pose { translation 0.2143 0.00775 -0.0658 children [ Shape { appearance PBRAppearance { baseColor 0.55 0.58 0.62 roughness 0.7 metalness 0 } geometry Box { size 0.066 0.057 0.0194 } } ] }
-    # 右立柱
-    Pose { translation 0.2143 0.00775 0.0872 children [ Shape { appearance PBRAppearance { baseColor 0.55 0.58 0.62 roughness 0.7 metalness 0 } geometry Box { size 0.066 0.057 0.0194 } } ] }
-    # 左横梁
-    Pose { translation 0.2142 0.0384 -0.095 children [ Shape { appearance PBRAppearance { baseColor 0.55 0.58 0.62 roughness 0.7 metalness 0 } geometry Box { size 0.08 0.004 0.05 } } ] }
-    # 右横梁
-    Pose { translation 0.2142 0.0384 0.095 children [ Shape { appearance PBRAppearance { baseColor 0.55 0.58 0.62 roughness 0.7 metalness 0 } geometry Box { size 0.08 0.004 0.05 } } ] }
-    # 桅杆
-    Pose { translation 0.115 0.12115 0 children [ Shape { appearance PBRAppearance { baseColor 0.55 0.16 0.62 roughness 0.7 metalness 0 } geometry Box { size 0.05 0.106 0.05 } } ] }
-    # 相机臂
-    Pose { translation 0.1517 0.16435 0 rotation 0 0 1 -0.82 children [ Shape { appearance PBRAppearance { baseColor 0.55 0.16 0.62 roughness 0.7 metalness 0 } geometry Box { size 0.062 0.012 0.04 } } ] }
+    # 车体外形 = CAD 实体网格（碰撞体在下面的 boundingObject 里，仍是凸体）
+    Shape { appearance PBRAppearance { baseColor 0.70 0.74 0.78 roughness 0.55 metalness 0.15 } geometry Mesh { url [ "../meshes/chassis.stl" ] } }
 
     # ================= 铲板（舵机 A，STS3032）=================
     # 铰轴 = CAD 轴#1 (128.8, 2.5)，Ø6 沿 Z。0° = CAD 落下位（最低点离地 3.62 mm）。
@@ -190,14 +166,12 @@ DEF CAR Robot {
       ]
       endPoint DEF PADDLE Solid { translation 0.21458 0.05191 0 name "paddle" contactMaterial "blade"
         children [
-          Shape { appearance PBRAppearance { baseColor 0.10 0.40 0.82 roughness 0.6 }
-            geometry Cylinder { height 0.106 radius 0.0045 subdivision 16 } }
+          Shape { appearance PBRAppearance { baseColor 0.12 0.38 0.80 roughness 0.55 metalness 0.15 } geometry Mesh { url [ "../meshes/paddle.stl" ] } }
           HingeJoint {
             jointParameters HingeJointParameters { axis 0 0 1 anchor 0.0043 0 0
               springConstant 0.12 dampingConstant 0.006 }
             endPoint Solid { translation 0.0434 0 0 name "paddle blade" contactMaterial "blade"
-              children [ Shape { appearance PBRAppearance { baseColor 0.08 0.34 0.72 roughness 0.7 }
-                geometry Box { size 0.0782 0.003 0.106 } } ]
+              children [  ]
               boundingObject Box { size 0.0782 0.003 0.106 }
               physics Physics { density -1 mass 0.014 }
             } }
@@ -217,8 +191,7 @@ DEF CAR Robot {
         PositionSensor { name "pusher sensor" }
       ]
       endPoint DEF PUSHER Solid { translation -0.0105 0.025865 0 name "pusher" contactMaterial "pusher"
-        children [ Shape { appearance PBRAppearance { baseColor 0.94 0.45 0.10 roughness 0.65 }
-          geometry Box { size 0.005 0.05003 0.106 } } ]
+        children [ Shape { appearance PBRAppearance { baseColor 0.94 0.45 0.10 roughness 0.55 metalness 0.15 } geometry Mesh { url [ "../meshes/pusher.stl" ] } } ]
         boundingObject Box { size 0.005 0.05003 0.106 }
         physics Physics { density -1 mass 0.07 }
       }
@@ -228,60 +201,68 @@ DEF CAR Robot {
     # 名字与几何一致：+Z = 车右。上一版名字左右反了（Code Review 第 9 条）。
     HingeJoint {
       jointParameters HingeJointParameters { axis 0 0 1 anchor 0.06995 0 -0.1576
-        dampingConstant 0.02 staticFriction 0.01 }
+        # 阻尼由电机空载电流反推：kt*i0 = 0.18*0.05 = 0.009 N·m @ 33 rad/s
+        # -> 0.00027 N·m·s/rad。旧值 0.02 是照【比实物强 3 倍】的假电机配的，
+        # 单它一项就把最高速卡在 0.2 m/s（0.171/0.02/0.02975），是建模假象不是物理。
+        dampingConstant 0.0003 staticFriction 0.002 }
       device [
-        RotationalMotor { name "front left wheel motor" maxVelocity 33.078353 maxTorque 0.170799 }
+        RotationalMotor { name "front left wheel motor" maxVelocity 33.73992 maxTorque 0.170799 }
         PositionSensor { name "front left wheel sensor" }
       ]
       endPoint DEF WHEEL_FL Solid { translation 0.06995 0 -0.1576 name "front left wheel"
         contactMaterial "wheel-fl"
-        children [ Shape { appearance PBRAppearance { baseColor 0.10 0.10 0.12 roughness 1 }
-          geometry Cylinder { height 0.032 radius 0.02975 subdivision 24 } } ]
+        children [ Shape { appearance PBRAppearance { baseColor 0.13 0.13 0.15 roughness 0.55 metalness 0.15 } geometry Mesh { url [ "../meshes/wheel_l.stl" ] } } ]
         boundingObject Cylinder { height 0.032 radius 0.02975 subdivision 16 }
         physics Physics { density -1 mass 0.0875 }
       }
     }
     HingeJoint {
       jointParameters HingeJointParameters { axis 0 0 1 anchor 0.06995 0 0.1576
-        dampingConstant 0.02 staticFriction 0.01 }
+        # 阻尼由电机空载电流反推：kt*i0 = 0.18*0.05 = 0.009 N·m @ 33 rad/s
+        # -> 0.00027 N·m·s/rad。旧值 0.02 是照【比实物强 3 倍】的假电机配的，
+        # 单它一项就把最高速卡在 0.2 m/s（0.171/0.02/0.02975），是建模假象不是物理。
+        dampingConstant 0.0003 staticFriction 0.002 }
       device [
-        RotationalMotor { name "front right wheel motor" maxVelocity 33.078353 maxTorque 0.170799 }
+        RotationalMotor { name "front right wheel motor" maxVelocity 33.73992 maxTorque 0.170799 }
         PositionSensor { name "front right wheel sensor" }
       ]
       endPoint DEF WHEEL_FR Solid { translation 0.06995 0 0.1576 name "front right wheel"
         contactMaterial "wheel-fr"
-        children [ Shape { appearance PBRAppearance { baseColor 0.10 0.10 0.12 roughness 1 }
-          geometry Cylinder { height 0.032 radius 0.02975 subdivision 24 } } ]
+        children [ Shape { appearance PBRAppearance { baseColor 0.13 0.13 0.15 roughness 0.55 metalness 0.15 } geometry Mesh { url [ "../meshes/wheel_r.stl" ] } } ]
         boundingObject Cylinder { height 0.032 radius 0.02975 subdivision 16 }
         physics Physics { density -1 mass 0.0875 }
       }
     }
     HingeJoint {
       jointParameters HingeJointParameters { axis 0 0 1 anchor -0.06995 0 -0.1576
-        dampingConstant 0.02 staticFriction 0.01 }
+        # 阻尼由电机空载电流反推：kt*i0 = 0.18*0.05 = 0.009 N·m @ 33 rad/s
+        # -> 0.00027 N·m·s/rad。旧值 0.02 是照【比实物强 3 倍】的假电机配的，
+        # 单它一项就把最高速卡在 0.2 m/s（0.171/0.02/0.02975），是建模假象不是物理。
+        dampingConstant 0.0003 staticFriction 0.002 }
       device [
-        RotationalMotor { name "rear left wheel motor" maxVelocity 33.078353 maxTorque 0.170799 }
+        RotationalMotor { name "rear left wheel motor" maxVelocity 33.73992 maxTorque 0.170799 }
         PositionSensor { name "rear left wheel sensor" }
       ]
       endPoint DEF WHEEL_RL Solid { translation -0.06995 0 -0.1576 name "rear left wheel"
         contactMaterial "wheel-rl"
-        children [ Shape { appearance PBRAppearance { baseColor 0.10 0.10 0.12 roughness 1 }
-          geometry Cylinder { height 0.032 radius 0.02975 subdivision 24 } } ]
+        children [ Shape { appearance PBRAppearance { baseColor 0.13 0.13 0.15 roughness 0.55 metalness 0.15 } geometry Mesh { url [ "../meshes/wheel_l.stl" ] } } ]
         boundingObject Cylinder { height 0.032 radius 0.02975 subdivision 16 }
         physics Physics { density -1 mass 0.0875 }
       }
     }
     HingeJoint {
       jointParameters HingeJointParameters { axis 0 0 1 anchor -0.06995 0 0.1576
-        dampingConstant 0.02 staticFriction 0.01 }
+        # 阻尼由电机空载电流反推：kt*i0 = 0.18*0.05 = 0.009 N·m @ 33 rad/s
+        # -> 0.00027 N·m·s/rad。旧值 0.02 是照【比实物强 3 倍】的假电机配的，
+        # 单它一项就把最高速卡在 0.2 m/s（0.171/0.02/0.02975），是建模假象不是物理。
+        dampingConstant 0.0003 staticFriction 0.002 }
       device [
-        RotationalMotor { name "rear right wheel motor" maxVelocity 33.078353 maxTorque 0.170799 }
+        RotationalMotor { name "rear right wheel motor" maxVelocity 33.73992 maxTorque 0.170799 }
         PositionSensor { name "rear right wheel sensor" }
       ]
       endPoint DEF WHEEL_RR Solid { translation -0.06995 0 0.1576 name "rear right wheel"
         contactMaterial "wheel-rr"
-        children [ Shape { appearance PBRAppearance { baseColor 0.10 0.10 0.12 roughness 1 }
-          geometry Cylinder { height 0.032 radius 0.02975 subdivision 24 } } ]
+        children [ Shape { appearance PBRAppearance { baseColor 0.13 0.13 0.15 roughness 0.55 metalness 0.15 } geometry Mesh { url [ "../meshes/wheel_r.stl" ] } } ]
         boundingObject Cylinder { height 0.032 radius 0.02975 subdivision 16 }
         physics Physics { density -1 mass 0.0875 }
       }
@@ -290,7 +271,9 @@ DEF CAR Robot {
   boundingObject Group { children [
     # 碰撞体一律【只向背离物块的一侧加厚】—— ODE 对薄 Box 条件数极差，
     # 但朝向物块的那个面位置一点没变，接触几何不受影响。
-    Pose { translation 0.0571 -0.0218 0 children [ Box { size 0.3942 0.006 0.24 } ] }   # 底板
+    Pose { translation 0 -0.0218 0 children [ Box { size 0.28 0.006 0.24 } ] }   # 底板-主体
+    Pose { translation 0.1971 -0.0218 -0.09208 children [ Box { size 0.1142 0.006 0.05584 } ] }   # 底板-左前臂
+    Pose { translation 0.1971 -0.0218 0.095 children [ Box { size 0.1142 0.006 0.05 } ] }   # 底板-右前臂
     Pose { translation 0 0.0217 -0.051 children [ Box { size 0.28 0.085 0.008 } ] }   # 左侧板
     Pose { translation 0 0.0217 0.051 children [ Box { size 0.28 0.085 0.008 } ] }   # 右侧板
     Pose { translation -0.002495 -0.015428 0 rotation 0 0 1 0.031748 children [ Box { size 0.275339 0.006 0.11 } ] }   # 舱底
@@ -303,6 +286,10 @@ DEF CAR Robot {
     Pose { translation 0.2142 0.0384 0.095 children [ Box { size 0.08 0.004 0.05 } ] }   # 右横梁
     Pose { translation 0.115 0.12115 0 children [ Box { size 0.05 0.106 0.05 } ] }   # 桅杆
     Pose { translation 0.1517 0.16435 0 rotation 0 0 1 -0.82 children [ Box { size 0.062 0.012 0.04 } ] }   # 相机臂
+    Pose { translation 0.06995 -0.00375 0.1308 children [ Box { size 0.0266 0.034 0.0216 } ] }   # 传动-前右
+    Pose { translation 0.06995 -0.00375 -0.1308 children [ Box { size 0.0266 0.034 0.0216 } ] }   # 传动-前左
+    Pose { translation -0.06995 -0.00375 0.1308 children [ Box { size 0.0266 0.034 0.0216 } ] }   # 传动-后右
+    Pose { translation -0.06995 -0.00375 -0.1308 children [ Box { size 0.0266 0.034 0.0216 } ] }   # 传动-后左
   ] }
   physics Physics { density -1 mass 2.3 centerOfMass [ -0.02 0.005 0 ] }
 }

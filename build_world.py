@@ -26,6 +26,20 @@ from pathlib import Path
 import car_params as P
 
 HERE = Path(__file__).resolve().parent
+MESH_DIR = HERE / "meshes"
+# 视觉件用【CAD 实体网格】，碰撞体仍用凸体近似 —— 这正是《下次开工先看》第 1 节
+# 定的流程："视觉件可以用 STL/IndexedFaceSet，碰撞体一律用 Box/Cylinder 凸体近似"。
+# 上一版我把视觉件也搭成盒子，结果仿真长得跟你们的 CAD 完全不像。那是我的错。
+# 网格由 tessellate_step.py 从 智能小车.STEP 直接三角化，原点已对齐到各自的关节坐标系。
+USE_MESH = (MESH_DIR / "chassis.stl").exists()
+
+
+def mesh(name, color, transparency=0.0):
+    if not USE_MESH:
+        return None
+    return ("Shape { appearance PBRAppearance { baseColor %s roughness 0.55 metalness 0.15%s }"
+            " geometry Mesh { url [ \"../meshes/%s.stl\" ] } }"
+            % (color, "" if transparency <= 0 else " transparency %.2f" % transparency, name))
 OUT = HERE / "worlds" / "collection_route_study.wbt"
 
 
@@ -101,11 +115,18 @@ G = P.GROUND_Y
 def chassis_pieces():
     """返回 [(名字, 中心, 角度, 视觉尺寸, 碰撞尺寸, 碰撞中心, 颜色, 透明度)]"""
     out = []
-    # 1 底板：碰撞体只向【上】加厚 —— 向下加厚会吃掉离地 4.95 mm 的余量
-    c = (mid(*P.BASE_X), mid(*P.BASE_Y), mid(*P.BASE_Z))
-    s = (P.BASE_X[1] - P.BASE_X[0], P.BASE_Y[1] - P.BASE_Y[0], P.BASE_Z[1] - P.BASE_Z[0])
-    cc = (c[0], P.BASE_Y[0] + 0.003, c[2])
-    out.append(("底板", c, 0.0, s, (s[0], 0.006, s[2]), cc, "0.72 0.76 0.80", 0))
+    # 1 底板：拆成【三块】，把前端 X126~240 / Z55.84~190 的大缺口留出来。
+    #   缺口正对车厢口，物块从这里被刮上铲板。整块实心板会把物块全挡在车外。
+    #   碰撞体只向【上】加厚 —— 向下加厚会吃掉离地 4.95 mm 的余量。
+    bt = P.BASE_Y[1] - P.BASE_Y[0]
+    for nm, xr, zr in (
+            ("底板-主体", (P.BASE_X[0], P.BASE_NOTCH_X[0]), (P.BASE_Z[0], P.BASE_Z[1])),
+            ("底板-左前臂", (P.BASE_NOTCH_X[0], P.BASE_X[1]), (P.BASE_Z[0], P.BASE_NOTCH_Z[0])),
+            ("底板-右前臂", (P.BASE_NOTCH_X[0], P.BASE_X[1]), (P.BASE_NOTCH_Z[1], P.BASE_Z[1]))):
+        c = (mid(*xr), mid(*P.BASE_Y), mid(*zr))
+        sz = (xr[1] - xr[0], bt, zr[1] - zr[0])
+        cc = (c[0], P.BASE_Y[0] + 0.003, c[2])
+        out.append((nm, c, 0.0, sz, (sz[0], 0.006, sz[2]), cc, "0.72 0.76 0.80", 0))
     # 2 车厢侧板：碰撞体向【外】加厚，内壁位置不动
     for sign, nm in ((-1, "左侧板"), (+1, "右侧板")):
         zin = P.BIN_IN_Z[0] if sign < 0 else P.BIN_IN_Z[1]
@@ -151,6 +172,15 @@ def chassis_pieces():
     out.append(("相机臂", (P.L(X=137.7), P.L(Y=176.2), 0.0), -0.82,
                 (0.062, 0.012, 0.040), (0.062, 0.012, 0.040),
                 (P.L(X=137.7), P.L(Y=176.2), 0.0), "0.55 0.16 0.62", 0))
+    # 10 电机-联轴器-轮毂：底板边缘到车轮内侧面那 21.6 mm。
+    #    上一版没建，看上去就是"轮子和车体之间有一段空气"。
+    for sx in (+1, -1):
+        for sz in (+1, -1):
+            zc = sz * mid(abs(P.HUB_Z_IN), abs(P.HUB_Z_OUT))
+            c = (sx * P.WHEEL_X, mid(*P.HUB_Y), zc)
+            sz_ = (2 * P.HUB_X_HALF, P.HUB_Y[1] - P.HUB_Y[0], abs(P.HUB_Z_OUT - P.HUB_Z_IN))
+            out.append(("传动-%s%s" % ("前" if sx > 0 else "后", "右" if sz > 0 else "左"),
+                        c, 0.0, sz_, sz_, c, "0.45 0.47 0.50", 0))
     return out
 
 
@@ -307,9 +337,14 @@ def build():
     A("        geometry Box { size 0.010 0.035 0.035 } } ] }")
     A("")
     # --- 车体视觉件 ---
-    for nm, c, a, s, cs, cc, col, tr in chassis_pieces():
-        A("    # %s" % nm)
-        A("    " + box_vis(c, a, s, col, tr))
+    mv = mesh("chassis", "0.70 0.74 0.78")
+    if mv:
+        A("    # 车体外形 = CAD 实体网格（碰撞体在下面的 boundingObject 里，仍是凸体）")
+        A("    " + mv)
+    else:
+        for nm, c, a, s, cs, cc, col, tr in chassis_pieces():
+            A("    # %s" % nm)
+            A("    " + box_vis(c, a, s, col, tr))
     A("")
     # --- 铲板 ---
     A("    # ================= 铲板（舵机 A，STS3032）=================")
@@ -360,18 +395,22 @@ def build():
     A("      endPoint DEF PADDLE Solid { translation %s %s 0 name \"paddle\" contactMaterial \"blade\""
       % (f(P.PADDLE_PIVOT[0]), f(P.PADDLE_PIVOT[1])))
     A("        children [")
-    A("          Shape { appearance PBRAppearance { baseColor 0.10 0.40 0.82 roughness 0.6 }")
-    A("            geometry Cylinder { height %s radius %s subdivision 16 } }"
-      % (f(P.PADDLE_W), f(P.PADDLE_HUB_R)))
+    mv = mesh("paddle", "0.12 0.38 0.80")
+    if mv:
+        A("          " + mv)
+    else:
+        A("          Shape { appearance PBRAppearance { baseColor 0.10 0.40 0.82 roughness 0.6 }")
+        A("            geometry Cylinder { height %s radius %s subdivision 16 } }"
+          % (f(P.PADDLE_W), f(P.PADDLE_HUB_R)))
     A("          HingeJoint {")
     A("            jointParameters HingeJointParameters { axis 0 0 1 anchor %s 0 0"
       % f(P.PADDLE_BLADE_R0))
     A("              springConstant %s dampingConstant %s }" % (f(P.PADDLE_SPRING), f(P.PADDLE_DAMPING)))
     A("            endPoint Solid { translation %s 0 0 name \"paddle blade\" contactMaterial \"blade\""
       % f(P.PADDLE_BLADE_R0 + (P.PADDLE_BLADE_R1 - P.PADDLE_BLADE_R0) / 2))
-    A("              children [ Shape { appearance PBRAppearance { baseColor 0.08 0.34 0.72 roughness 0.7 }")
-    A("                geometry Box { size %s %s %s } } ]"
-      % (f(P.PADDLE_BLADE_R1 - P.PADDLE_BLADE_R0), f(P.PADDLE_BLADE_T), f(P.PADDLE_W)))
+    A("              children [ %s ]" % ("" if USE_MESH else
+      "Shape { appearance PBRAppearance { baseColor 0.08 0.34 0.72 roughness 0.7 } geometry Box { size %s %s %s } }"
+      % (f(P.PADDLE_BLADE_R1 - P.PADDLE_BLADE_R0), f(P.PADDLE_BLADE_T), f(P.PADDLE_W))))
     A("              boundingObject Box { size %s %s %s }"
       % (f(P.PADDLE_BLADE_R1 - P.PADDLE_BLADE_R0), f(P.PADDLE_BLADE_T), f(P.PADDLE_W)))
     A("              physics Physics { density -1 mass %s }" % f(P.MASS_PADDLE_BLADE))
@@ -401,10 +440,10 @@ def build():
     A("      ]")
     A("      endPoint DEF PUSHER Solid { translation %s %s %s name \"pusher\" contactMaterial \"pusher\""
       % (f(plate_cx), f(mid(*P.PUSHER_PLATE_Y)), f(mid(*P.PUSHER_PLATE_Z))))
-    A("        children [ Shape { appearance PBRAppearance { baseColor 0.94 0.45 0.10 roughness 0.65 }")
-    A("          geometry Box { size %s %s %s } } ]"
-      % (f(P.PUSHER_PLATE_T), f(P.PUSHER_PLATE_Y[1] - P.PUSHER_PLATE_Y[0]),
-         f(P.PUSHER_PLATE_Z[1] - P.PUSHER_PLATE_Z[0])))
+    A("        children [ %s ]" % (mesh("pusher", "0.94 0.45 0.10") or
+      ("Shape { appearance PBRAppearance { baseColor 0.94 0.45 0.10 roughness 0.65 } geometry Box { size %s %s %s } }"
+       % (f(P.PUSHER_PLATE_T), f(P.PUSHER_PLATE_Y[1] - P.PUSHER_PLATE_Y[0]),
+          f(P.PUSHER_PLATE_Z[1] - P.PUSHER_PLATE_Z[0])))))
     A("        boundingObject Box { size %s %s %s }"
       % (f(P.PUSHER_PLATE_T), f(P.PUSHER_PLATE_Y[1] - P.PUSHER_PLATE_Y[0]),
          f(P.PUSHER_PLATE_Z[1] - P.PUSHER_PLATE_Z[0])))
@@ -421,18 +460,23 @@ def build():
         A("    HingeJoint {")
         A("      jointParameters HingeJointParameters { axis 0 0 1 anchor %s 0 %s"
           % (f(ax_), f(az)))
-        A("        dampingConstant 0.02 staticFriction 0.01 }")
+        A("        # 阻尼由电机空载电流反推：kt*i0 = 0.18*0.05 = 0.009 N·m @ 33 rad/s")
+        A("        # -> 0.00027 N·m·s/rad。旧值 0.02 是照【比实物强 3 倍】的假电机配的，")
+        A("        # 单它一项就把最高速卡在 0.2 m/s（0.171/0.02/0.02975），是建模假象不是物理。")
+        A("        dampingConstant 0.0003 staticFriction 0.002 }")
         A("      device [")
         A("        RotationalMotor { name \"%s wheel motor\" maxVelocity %s maxTorque %s }"
-          % (nm, f(P.MOTOR_NOLOAD_W), f(P.MOTOR_STALL_NM)))
+          % (nm, f(P.MOTOR_NOLOAD_W * 1.02), f(P.MOTOR_STALL_NM)))
         A("        PositionSensor { name \"%s wheel sensor\" }" % nm)
         A("      ]")
         A("      endPoint DEF WHEEL_%s Solid { translation %s 0 %s name \"%s wheel\""
           % (key.upper(), f(ax_), f(az), nm))
         A("        contactMaterial \"wheel-%s\"" % key)
-        A("        children [ Shape { appearance PBRAppearance { baseColor 0.10 0.10 0.12 roughness 1 }")
-        A("          geometry Cylinder { height %s radius %s subdivision 24 } } ]"
-          % (f(P.WHEEL_W), f(P.WHEEL_R)))
+        wm = mesh("wheel_%s" % ("r" if sz > 0 else "l"), "0.13 0.13 0.15")
+        A("        children [ %s ]" % (wm or
+          ("Shape { appearance PBRAppearance { baseColor 0.10 0.10 0.12 roughness 1 } "
+           "geometry Cylinder { height %s radius %s subdivision 24 } }"
+           % (f(P.WHEEL_W), f(P.WHEEL_R)))))
         A("        boundingObject Cylinder { height %s radius %s subdivision 16 }"
           % (f(P.WHEEL_W), f(P.WHEEL_R)))
         A("        physics Physics { density -1 mass %s }" % f(P.MASS_WHEEL))
@@ -486,6 +530,13 @@ def selfcheck():
         % P.PUSHER_TURNS, hard=False)
     chk(P.PUSHER_PLATE_Y[0] > P.BIN_FLOOR_FRONT[1],
         "推板下沿低于进舱门槛，推到头会卡住舱底前缘")
+    # C-E0 底板缺口必须罩得住铲板，否则物块进不来
+    chk(P.BASE_NOTCH_Z[1] - P.BASE_NOTCH_Z[0] >= P.SCOOP_W,
+        "底板缺口宽 %.1f mm < 铲板宽 %.1f mm" %
+        ((P.BASE_NOTCH_Z[1] - P.BASE_NOTCH_Z[0]) * 1000, P.SCOOP_W * 1000))
+    chk(P.BASE_NOTCH_X[0] <= P.BIN_FLOOR_FRONT[0] + 0.006,
+        "底板缺口后沿 %.1f 落在车厢口 %.1f 之后，物块会被底板挡住" %
+        (P.BASE_NOTCH_X[0] * 1000, P.BIN_FLOOR_FRONT[0] * 1000))
     # C-E 舱口尺寸 vs 物块
     sill = P.BIN_FLOOR_FRONT[1] - G
     chk(P.BIN_IN_Z[1] - P.BIN_IN_Z[0] > 1.2 * P.BLOCK_YELLOW[0], "舱内净宽不足")
