@@ -32,6 +32,14 @@ Remove-Item -LiteralPath $log -ErrorAction SilentlyContinue
 # 先跑一次生成器：世界文件是 car_params.py 的产物，跑之前必须是最新的。
 # 「我以为改了、其实没改」这个坑本工程踩过三次，这一行就是防它的。
 Push-Location $PSScriptRoot
+# 先 import 冒烟测试。语法对但一 import 就炸（作用域、拼错的常量）的错误，
+# 会让整局 600 s 全部白跑 —— 2026-08-17 就这么废掉一次。这一步只要几百毫秒。
+python tests\test_import.py
+if ($LASTEXITCODE -ne 0) {
+    Write-Output "!! 控制器 import 就失败了，先修好再跑，别浪费一整局。"
+    Pop-Location
+    exit 1
+}
 python build_world.py
 Pop-Location
 

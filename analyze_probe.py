@@ -53,7 +53,15 @@ def main():
     if not tr or not mk:
         print("没读到数据。先跑：.\\run_headless.ps1 -Mode probe -Blocks 0 -Seed 1 -Headless")
         return
-    print("真值 %d 帧（%.1f~%.1f s），指令时段 %d 个\n" % (len(tr), tr[0][0], tr[-1][0], len(mk)))
+    print("真值 %d 帧（%.1f~%.1f s），指令时段 %d 个" % (len(tr), tr[0][0], tr[-1][0], len(mk)))
+    if mk and mk[-1][3] > tr[-1][0] + 1.0:
+        print("⚠ 指令时段最晚到 %.1f s，真值只到 %.1f s —— 两份文件不是同一次跑的，"
+              "结论不可信。把 results 里的 truth.csv / probe_marks.csv 删掉重跑。"
+              % (mk[-1][3], tr[-1][0]))
+    if len(mk) < 14:
+        print("⚠ 只有 %d 段（应有 14 段），探针没跑完就被打断了，下面只对已完成的段有效。"
+              % len(mk))
+    print()
     rows = []
     for name, kind, t0, t1 in mk:
         _, x0, z0, y0 = at(tr, t0)
