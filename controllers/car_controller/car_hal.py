@@ -92,6 +92,7 @@ class CarHAL:
         self._fold = False            # 电子熔断是否已动作
         self._fold_s = 0.0
         self._cmd = [0.0, 0.0, 0.0]                  # 已限斜率的车速指令 (vx, vy, wz)
+        self._wt = {w: 0.0 for w in WHEELS}          # 当前的目标轮速，用于判堵转
 
         # ---- 舵机 ----
         self.sv, self.svs = {}, {}
@@ -161,7 +162,14 @@ class CarHAL:
         # 四个轮子只按【一个时间片】记超额定时长，否则累计值会是真实值的 4 倍
         tq = max(abs(self.wm[w].getTorqueFeedback() or 0.0) for w in WHEELS)
         self.mon["wheel"].sample(tq, self.dt)
-        self._stall_s = self._stall_s + self.dt if tq > P.MOTOR_RATED_NM else 0.0
+        # 【堵转 ≠ 超额定】。上一版把"扭矩超额定"直接当撞车判据，可原地转本身就要
+        # 3 倍额定扭矩（麦轮各向异性摩擦下旋转很贵），于是每次一转弯就报"撞上了"，
+        # 整局都在 approach->顶住->evade 里打转，一个物块都没碰到。
+        # 真正的堵转是：扭矩顶到上限【而且】轮子没按指令转。
+        want = max(abs(v) for v in self._wt.values()) if self._wt else 0.0
+        got = max(abs(v) for v in self._omega.values())
+        jammed = tq > P.MOTOR_RATED_NM and want > 1.0 and got < 0.25 * want
+        self._stall_s = self._stall_s + self.dt if jammed else 0.0
         # 电子熔断：连续超额定 1 s 就把可用扭矩折返到额定，直到回落 0.5 s 才恢复。
         # 依据是你定的硬约束（超额定会烧）+ 材料说明里 L298N 单桥 2A、电源轨 2A 保险丝。
         # 上一版没有这条，实测 205 s 里有 165 s 顶在 100% 堵转 —— 真车早烧了。
@@ -221,6 +229,7 @@ class CarHAL:
         for w in WHEELS:
             cx, cy, cw = _IK[w]
             wt = (cx * vx + cy * vy + cw * wz) / P.WHEEL_R      # 目标轮角速度
+            self._wt[w] = wt
             ff = P.MOTOR_KE * wt / P.MOTOR_V                    # 空载前馈
             e = wt - self._omega[w]
             # 轮子被顶死（指令大、实际不转）时【不许再积】，否则四个轮的积分各自饱和
@@ -243,6 +252,7 @@ class CarHAL:
 
     def brake(self):
         self._cmd = [0.0, 0.0, 0.0]
+        self._wt = {w: 0.0 for w in WHEELS}
         for w in WHEELS:
             self._ei[w] = 0.0
         self.set_wheel_duty([0, 0, 0, 0])
@@ -356,7 +366,7 @@ class CarHAL:
         m = self.mon["wheel"]
         line("扭矩 峰值 %.4f N·m = %.0f%% 额定" % (m.peak, 100 * m.peak / m.rated),
              0xFF8844 if m.peak > m.rated else 0x00FF88)
-        line("超额定累计 %.1f s  连续 %.2f s%s" % (m.over_s, self._stall_s,
+        line("超额定累计 %.1f s  堵转 %.2f s%s" % (m.over_s, self._stall_s,
              "  [熔断:扭矩已折返额定]" if self._fold else ""),
              0xFF4444 if self._fold else (0xFF8844 if self._stall_s > 0.5 else 0x00FF88))
 

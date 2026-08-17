@@ -235,7 +235,9 @@ class Auto:
     """
     V_CRUISE = 0.22
     V_APPROACH = 0.10
-    W_TURN = 1.2
+    # 原地转 1.2 rad/s 实测峰值扭矩 320% 额定（麦轮各向异性摩擦下旋转本来就贵）。
+    # 降到 0.8，配合 HAL 的电子熔断，让稳态落在额定以内。
+    W_TURN = 0.8
     ROW_PITCH = 0.60
     WALL_KEEP = P.WALL_KEEP       # 车头长 + 85 mm。上一版取 0.28 < 车头长 0.297，
                                   # "减速"发生时鼻子已经进墙了 —— 卡墙的直接原因
@@ -282,7 +284,11 @@ class Auto:
             self.loc.update(k, h.tof(k))
 
     def see(self):
-        """跑一帧视觉，把结果并进世界系的已知表（去重 8 cm）。"""
+        """跑一帧视觉，把结果并进世界系的已知表（去重 10 cm）。
+        车转得快时【不采】——图像和位姿不是同一时刻，投影出来会飘。
+        上一版没有这一条，同一个黄柱被记成 5 个点、散布 30 cm。"""
+        if abs(self.h.gyro_yaw_rate() - self.gbias) > 0.6:
+            return
         det = self.eye.detect()
         if det is None:
             return
@@ -292,7 +298,7 @@ class Auto:
             if abs(wx) > P.ARENA_X / 2 - 0.02 or abs(wz_) > P.ARENA_Z / 2 - 0.02:
                 continue
             for s in self.seen:
-                if math.hypot(s[1] - wx, s[2] - wz_) < 0.08:
+                if math.hypot(s[1] - wx, s[2] - wz_) < 0.10:
                     s[1], s[2] = 0.6 * s[1] + 0.4 * wx, 0.6 * s[2] + 0.4 * wz_
                     break
             else:
