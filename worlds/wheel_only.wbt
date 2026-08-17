@@ -1,0 +1,34 @@
+#VRML_SIM R2025a utf8
+# 由 make_wheel_test.py 生成。只有地面和三个自由落体的轮子，没有关节没有电机。
+WorldInfo { coordinateSystem "NUE" basicTimeStep 4 physicsDisableTime 0
+  contactProperties [
+    ContactProperties { material1 "wheel" material2 "floor"
+      coulombFriction [ 1, 0.05 ] frictionRotation 0.785398 0
+      bounce 0 bounceVelocity 0 softCFM 0.00005 softERP 0.5 }
+  ] }
+Viewpoint { orientation -0.3 0.9 0.3 1.9 position 0.35 0.22 0.42 }
+Background { skyColor [ 0.85 0.88 0.92 ] }
+DirectionalLight { direction 0.4 -1 0.3 intensity 2 castShadows TRUE }
+DEF FLOOR Solid { name "floor" translation 0 -0.015 0 contactMaterial "floor"
+  children [ Shape { appearance PBRAppearance { baseColor 0.8 0.8 0.78 }
+    geometry Box { size 1 0.03 1 } } ]
+  boundingObject Box { size 1 0.03 1 } }
+DEF PROBE Robot { name "probe" supervisor TRUE controller "wheel_probe" }
+DEF WHEEL_A Solid { name "wheel A" contactMaterial "wheel"
+  translation 0 0.04975 -0.12000
+  children [ Shape { appearance PBRAppearance { baseColor 0.13 0.13 0.15 }
+    geometry Mesh { url [ "../meshes/wheel_l.stl" ] } } ]
+  boundingObject Pose { rotation 1 0 0 1.5708 children [ Cylinder { height 0.03200 radius 0.02975 subdivision 16 } ] }
+  physics Physics { density -1 mass 0.08750 } }
+DEF WHEEL_B Solid { name "wheel B" contactMaterial "wheel"
+  translation 0 0.04975 0.00000
+  children [ Shape { appearance PBRAppearance { baseColor 0.13 0.13 0.15 }
+    geometry Mesh { url [ "../meshes/wheel_l.stl" ] } } ]
+  boundingObject Cylinder { height 0.03200 radius 0.02975 subdivision 16 }
+  physics Physics { density -1 mass 0.08750 } }
+DEF WHEEL_C Solid { name "wheel C" contactMaterial "wheel"
+  translation 0 0.04975 0.12000
+  children [ Shape { appearance PBRAppearance { baseColor 0.13 0.13 0.15 }
+    geometry Mesh { url [ "../meshes/wheel_l.stl" ] } } ]
+  boundingObject Sphere { radius 0.02975 subdivision 3 }
+  physics Physics { density -1 mass 0.08750 } }
