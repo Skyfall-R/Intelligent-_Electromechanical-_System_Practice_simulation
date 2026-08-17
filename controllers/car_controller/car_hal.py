@@ -44,11 +44,19 @@ _A, _B = P.WHEELBASE / 2, P.TRACK / 2
 _L = _A + _B
 # (vx 系数, vy 系数, wz 系数)。vy>0 = 向左平移（车体 -Z）。
 # vy 那一列的符号同样是按无滑移解校核过的：上一版写反了，vy>0 实际是往右走。
+# 【符号是实测定标出来的，不是推出来的 —— 别再凭直觉改】
+# 2026-08-17 用 MODE=probe + 裁判真值实测（辊子摩擦按 youBot 写法修好之后）：
+#     指令 vx>0  -> 车实际【后退】271 mm
+#     指令 vy>0  -> 车实际【左移】170 mm      <- 这一列本来就对
+#     指令 wz>0  -> 车实际【右转】144°
+# 也就是实际 = diag(-1, +1, -1) x 指令。所以把 vx 列和 wz 列取反，vy 列不动。
+# 物理上说得通：铰轴是 (0,0,1)，正向转动把接触点往 +X 推，地面反作用把车往 -X 推，
+# 所以"要前进就得反着转"。body_velocity() 的正解必须同步取反，否则里程计会反号。
 _IK = {
-    "front left":  (1.0, -1.0, -_L),
-    "front right": (1.0, +1.0, +_L),
-    "rear left":   (1.0, +1.0, -_L),
-    "rear right":  (1.0, -1.0, +_L),
+    "front left":  (-1.0, -1.0, +_L),
+    "front right": (-1.0, +1.0, -_L),
+    "rear left":   (-1.0, +1.0, +_L),
+    "rear right":  (-1.0, -1.0, -_L),
 }
 
 
@@ -280,9 +288,10 @@ class CarHAL:
         w = self._omega
         R = P.WHEEL_R
         fl, fr, rl, rr = (w["front left"], w["front right"], w["rear left"], w["rear right"])
-        return (R / 4 * (fl + fr + rl + rr),
+        # 与 _IK 严格互逆：vx 与 wz 跟着取反，vy 不动（定标见 _IK 上面的注释）
+        return (-R / 4 * (fl + fr + rl + rr),
                 R / 4 * (fl - fr - rl + rr),
-                R / (4 * _L) * (-fl + fr - rl + rr))
+                -R / (4 * _L) * (-fl + fr - rl + rr))
 
     def folded(self):
         """电子熔断是否已动作（可用扭矩被折返到额定）。"""

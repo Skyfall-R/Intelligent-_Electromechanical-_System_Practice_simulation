@@ -191,27 +191,27 @@ def chassis_pieces():
 
 
 def cyl_z(height, radius, subdivision):
-    """轴向沿【Z】的圆柱碰撞体。
+    """轴向沿【Z】的圆柱碰撞体 —— 在本世界里就是【裸 Cylinder】，不要包 Pose。
 
-    ⚠ Webots 的 Cylinder 节点轴向是局部 **+Y**，而本车所有转动副的轴都是 **Z**
-    （轮子、铲板铰、拨轮铰）。直接写 `boundingObject Cylinder{}` 得到的是一张
-    【立着的饼】，不是轮子 —— 2026-08-17 的整局失败就是这么来的：
+    ⚠⚠ 2026-08-17 我在这里犯过一次代价很大的错，写清楚免得再犯：
 
-        轮转角 phi=0°   碰撞体最低点离地 +13.75 mm  悬空
-        phi=30°                        +1.02 mm  悬空
-        phi=60°                        -4.01 mm  扎进地里
-        phi=90°                         0.00 mm  刚好接触
+    我以为 Webots 的 Cylinder 轴向是局部 +Y，于是给所有绕 Z 的铰链
+    包了一层 `Pose { rotation 1 0 0 1.5708 }`。**方向反了。**
+    用 worlds/wheel_only.wbt 实测（三个轮子自由落体，只看落稳高度）：
 
-    也就是说四个轮子变成了四个【凸轮】：每转 1/4 圈把车顶起来一次，其余时间
-    整车靠底板（离地 4.95 mm）蹭地走，body|floor 的 mu=0.30 全程加在电机上。
-    实测现象全部对得上：扭矩钉在堵转值 316% 额定、走不动、"横冲直撞"、穿模。
-    上一轮花在麦轮摩擦轴向上的排查（mu_eff 0.83）其实是在量【肚皮的摩擦】，
-    辊子根本没碰到地。
+        裸 Cylinder          停在 29.75 mm（=半径）  接触线 dx=0.0  dz=32.0 mm
+        Pose 包了 90° 的     停在 16.00 mm（=半高）  接触面 dx=62.7 dz=30.2 mm
 
-    所以任何绕 Z 的圆柱碰撞体都必须走这个函数，不许再直接写 Cylinder。
+    dz=32.0 正好是轮宽 —— 说明裸 Cylinder 的接触是【沿 Z 的一条线】，
+    也就是它的轴本来就沿 Z，本来就是个正经轮子。
+    包了 Pose 之后变成平躺的饼，车轴掉 13.75 mm，而底盘离地只有 4.95 mm，
+    于是整车砸在肚皮上 —— 那一版"整车平躺、四个轮只有一个受力"就是这么来的。
+
+    结论：**本世界（coordinateSystem NUE）里 Cylinder 的轴就是 +Z，裸写即可。**
+    这个函数留着只是为了把这段教训钉在代码里，别再有人去"修"它。
     """
-    return ("Pose { rotation 1 0 0 1.5708 children [ Cylinder { height %s radius %s "
-            "subdivision %d } ] }" % (f(height), f(radius), subdivision))
+    return "Cylinder { height %s radius %s subdivision %d }" % (f(height), f(radius),
+                                                                subdivision)
 
 
 def scoop_shell(thick=None):
@@ -245,11 +245,21 @@ def contact_props():
 
     for w in ("fl", "fr", "rl", "rr"):
         # 麦轮 = 各向异性摩擦 + 绕接触法线转 ±45°（Webots 没有麦轮节点，这是标准近似）
+        # 【麦轮接触，照 Webots 官方 KUKA youBot 的写法】
+        # youbot.wbt 原文：coulombFriction [ 0, 2, 0 ]，frictionRotation ±0.785398 0，
+        #                  forceDependentSlip [ 10, 0 ]
+        # 我原来写的是 coulombFriction [ 1, 0.05 ] —— **两个值给反了**：
+        # 第一个槽位对应的是【被 frictionRotation 转过去的那根轴】，也就是辊子轴，
+        # 它必须接近 0（辊子自由滚，几乎不受力）；第二个槽位才是垂直方向的抓地力。
+        # 我把 1（抓地）放在辊子轴上、0.05 放在垂直方向，等于把麦轮做成了
+        # 一个"横向几乎不受力、纵向死抓"的怪东西 —— 横移当然一步都走不了。
+        # forceDependentSlip 也不能漏：辊子轴 mu=0 时必须靠它给出可控的滑移率，
+        # 否则接触是退化的。
         L.append("  ContactProperties { material1 \"wheel-%s\" material2 \"floor\""
-                 " coulombFriction [ %s, %s ] frictionRotation %s 0"
-                 " rollingFriction 0.003 0 0.003 bounce 0 bounceVelocity 0"
-                 " softCFM 0.00005 softERP 0.5 }"
-                 % (w, f(P.MU_ROLL_CROSS), f(P.MU_ROLL_ALONG), f(P.ROLLER_ROT[w])))
+                 " coulombFriction [ %s, %s, 0 ] frictionRotation %s 0"
+                 " forceDependentSlip [ 10, 0 ]"
+                 " bounce 0 bounceVelocity 0 softCFM 0.00005 softERP 0.5 }"
+                 % (w, f(P.MU_ROLL_ALONG), f(P.MU_ROLL_CROSS), f(P.ROLLER_ROT[w])))
         cp("wheel-%s" % w, "zone", "0.6")
         cp("wheel-%s" % w, "wall", "0.5")
     for m in ("floor", "wall", "zone", "block"):
@@ -611,9 +621,11 @@ def selfcheck():
     _wbt = _os.path.join(_os.path.dirname(_os.path.abspath(__file__)),
                          "worlds", "collection_route_study.wbt")
     body_txt = io.open(_wbt, encoding="utf-8").read() if _os.path.exists(_wbt) else ""
-    chk("boundingObject Cylinder" not in body_txt,
-        "有裸 Cylinder 当碰撞体（Webots 的 Cylinder 轴向是 +Y，本车的铰轴是 Z）—— "
-        "必须用 cyl_z() 包一层 Pose{rotation 1 0 0 1.5708}")
+    chk("boundingObject Pose { rotation 1 0 0 1.5708 children [ Cylinder" not in body_txt,
+        "有 Cylinder 被 Pose{rotation 1 0 0 1.5708} 包着当碰撞体 —— 方向反了！"
+        "NUE 世界里 Cylinder 的轴本来就是 +Z（= 铰轴），裸写即可。"
+        "包一层 90° 会把轮子转成平躺的饼、车轴掉 13.75 mm、整车砸在肚皮上。"
+        "实测见 worlds/wheel_only.wbt")
     wheel_low = -P.WHEEL_R                       # Z 向圆柱，最低点与转角无关
     chassis_low = min(c[1] - sz[1] / 2 for _, c, _, sz, _, _, _, _ in chassis_pieces())
     print("--- 接地检查：轮子碰撞体最低点 %.2f mm（=地面，与转角无关）；"

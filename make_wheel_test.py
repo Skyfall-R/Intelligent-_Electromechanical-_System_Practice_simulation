@@ -50,7 +50,7 @@ def main():
         "A": ('Pose { rotation 1 0 0 1.5708 children [ Cylinder { height %.5f radius %.5f '
               'subdivision 16 } ] }' % (W, R)),
         "B": "Cylinder { height %.5f radius %.5f subdivision 16 }" % (W, R),
-        "C": "Sphere { radius %.5f subdivision 3 }" % R,
+        "C": "Cylinder { height %.5f radius %.5f subdivision 24 }" % (W, R),
     }
     for i, (k, z) in enumerate((("A", -0.12), ("B", 0.0), ("C", 0.12))):
         A('DEF WHEEL_%s Solid { name "wheel %s" contactMaterial "wheel"' % (k, k))
@@ -69,7 +69,7 @@ def main():
     print("  A（Pose 包的 Cylinder，整车现在用的）= %.2f mm" % (R * 1000))
     print("  B（裸 Cylinder，修之前的写法）        = %.2f mm  ← 会低 %.2f mm"
           % (W / 2 * 1000, (R - W / 2) * 1000))
-    print("  C（Sphere 对照组）                    = %.2f mm" % (R * 1000))
+    print("  C（裸 Cylinder，24 面）                = %.2f mm" % (R * 1000))
 
 
 if __name__ == "__main__":

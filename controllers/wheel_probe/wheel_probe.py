@@ -21,10 +21,15 @@ while sv.step(STEP) != -1:
                 continue
             y = n.getField("translation").getSFVec3f()[1]
             try:
-                nc = len(n.getContactPoints())
+                cps = n.getContactPoints()
             except Exception:
-                nc = -1
-            row.append("%s: y=%6.2f mm 接触点=%d" % (k, y * 1000, nc))
+                cps = []
+            sp = ""
+            if len(cps) >= 2:
+                pts = [c.getPoint() for c in cps]
+                xs = [q[0] for q in pts]; zs = [q[2] for q in pts]
+                sp = " 接触线 dx=%.1f dz=%.1f mm" % ((max(xs)-min(xs))*1000, (max(zs)-min(zs))*1000)
+            row.append("%s: y=%6.2f mm 触点=%d%s" % (k, y * 1000, len(cps), sp))
         print("[t=%5.2f] %s" % (t, "   ".join(row)))
         sys.stdout.flush()
     if t > 10.0:
