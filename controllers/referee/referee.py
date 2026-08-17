@@ -67,9 +67,16 @@ def block_proto(idx, kind, x, z, yaw=0.0, lying=False):
         r, hh = P.BLOCK_YELLOW[0] / 2, P.BLOCK_YELLOW[1]
         geo = "Cylinder { height %f radius %f subdivision 20 }" % (hh, r)
         if lying:
+            # 放倒 = 先绕世界 Z 转 90°（Webots 圆柱固有轴是 Y，转完轴变成 X），
+            # 再绕世界 Y 转 yaw 让它朝向随机。两步合成一个轴角：q = q_y * q_z。
             y = r                                  # 躺下时轴心离地 = 半径
-            rot = "%f %f %f %f" % (math.sin(yaw / 2) * 0, 0, 1, math.pi / 2)
-            rot = "0 0 1 1.5707963"                # 先放倒
+            cz, sz2 = math.cos(math.pi / 4), math.sin(math.pi / 4)
+            cy, sy = math.cos(yaw / 2), math.sin(yaw / 2)
+            w = cy * cz
+            v = (sy * sz2, sy * cz, cy * sz2)
+            n = math.sqrt(sum(t * t for t in v)) or 1.0
+            rot = "%f %f %f %f" % (v[0] / n, v[1] / n, v[2] / n,
+                                   2 * math.acos(max(-1.0, min(1.0, w))))
         else:
             y, rot = hh / 2, "0 1 0 %f" % yaw
         col = "0.95 0.78 0.10"
