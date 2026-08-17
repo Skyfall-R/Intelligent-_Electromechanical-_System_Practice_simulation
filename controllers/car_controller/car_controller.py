@@ -220,227 +220,253 @@ class Rig:
 
 # ==================================================================== 全自主
 class Auto:
-    """全自主：位姿估计 + 视觉找料 + 力矩闭环进料 + 位姿对接卸料。
+    """任务流程（按你定的顺序）：
+        开机自检 -> 原地扫视一圈（同时把位姿收敛 + 建物块地图）
+        -> 逐个收集 -> 看不到料了就换个观察点再扫一圈
+        -> 收满 / 时间过半 / 清场 -> 驶上目标区卸货
 
-    信息来源只有 CarHAL 那几路。位姿是 EKF 估出来的，不是真值；
-    物块位置是相机反投影出来的，不是发料表。
+    【为什么"原地转一圈"同时解决定位和搜索】
+    转一圈的过程里，三路 ToF 会依次打到不同的墙面，EKF 拿到的是【多方向约束】，
+    协方差收敛得比直线走快得多；同一时间相机把 1.34 m 半径内的地面全扫一遍。
+    两件事共用一个动作，比"先走弓字形再定位"省一半时间。
 
-    【搜索为什么用弓字形而不是随机游走】
-    相机地面视场近端 0.27 m、远端 1.34 m，1 m 处横向半宽 ≈ 0.71 m。
-    行距取 0.60 m 有 15% 重叠，2 m 宽的场地三行覆盖完，比随机游走的期望时间短一个量级。
+    【两个扫视点就能覆盖全场】(-0.65,0) 与 (+0.65,0)：
+    全场任意点到最近扫视点最远 1.31 m < 相机地面远端 1.34 m（已校核）。
 
-    【为什么转向和平移分开发】
-    上一版实测：麦轮各向异性摩擦近似下同时发平移+旋转，合成运动只剩约 50%。
-    所以大角度用原地转，直行时只允许小幅航向修正（≤0.25 rad/s）。
+    【计数】相机分得清红/黄，但【分不清是不是同一个】——没有唯一标记。
+    所以计数不是"数车厢里有几个"，而是【地图记账】：
+    看到过的物块按世界坐标去重进地图，收走一个就标 done，收了几个 = done 的条数。
+    这个数会因位姿漂移或重复检测出错，所以它只用来决定"要不要继续找"，
+    "该回仓了"仍然由【时间过半】和【收满】两个不依赖计数的条件兜底
+    （选材清单第六节的分工，保留）。
     """
     V_CRUISE = 0.22
     V_APPROACH = 0.10
-    # 原地转 1.2 rad/s 实测峰值扭矩 320% 额定（麦轮各向异性摩擦下旋转本来就贵）。
-    # 降到 0.8，配合 HAL 的电子熔断，让稳态落在额定以内。
     W_TURN = 0.8
-    ROW_PITCH = 0.60
-    WALL_KEEP = P.WALL_KEEP       # 车头长 + 85 mm。上一版取 0.28 < 车头长 0.297，
-                                  # "减速"发生时鼻子已经进墙了 —— 卡墙的直接原因
-    JAM_S = 6.0                   # 位姿这么久没动就判卡住
+    W_SCAN = 0.35                 # 扫视转速：慢到相机不糊、EKF 跟得上
+    WALL_KEEP = P.WALL_KEEP
+    JAM_S = 6.0
     JAM_MM = 0.030
-    DOCK_AT_S = 300.0             # 比赛过半先回仓卸一次（选材清单第六节：不计数就用时间代替）
-    CAPACITY = 4
+    CAPACITY = 5
+    DOCK_AT_S = 300.0
+    MATCH_S = 600.0               # 比赛时长是【规则给的常数】，不是传感器输入，可以写死
+    RESERVE_S = 70.0              # 留给"横穿全场 + 对接 + 卸料"的余量（走查实测 49+30 s）
+    SENTRY_S = 45.0               # 清场后每隔这么久复查一轮
+    SCAN_SPOTS = ((-0.65, 0.0), (0.65, 0.0))
 
     def __init__(self, hal):
         self.h = hal
         self.loc = Localizer()
         self.eye = Vision(hal)
         self.intake = Intake(hal, log)
-        self.st = "calib"
-        self.t0 = 0.0
-        self.entered = False
+        self.st, self.t0, self.entered = "boot", 0.0, False
         self.gbias = 0.0
-        self._gs, self._gn = 0.0, 0
-        self.seen = []            # 世界系 [(kind, x, z, 失败次数)]
+        self._gs = self._gn = 0
+        self.map = []                 # [kind, x, z, tries, status]  status: todo/done/unreachable
         self.target = None
-        self.got = 0
+        self.spot = 0
+        self.scan_yaw = 0.0
+        self.got = 0                  # 车上现有（估计）
+        self.collected = 0            # 整局累计收走（估计）
         self.unloaded = 0
-        self.row = 0
-        self.wp = None
-        self.last_vis = 0.0
+        self.final_scan_done = False
+        self._vfed = False
 
     # ------------------------------------------------------------ 基础
     def go(self, st):
-        self.st = st
-        self.t0 = self.h.t
-        self.entered = False
+        self.st, self.t0, self.entered = st, self.h.t, False
+        # 看门狗跟着状态一起清零：上一个状态是不是在动，与下一个状态无关。
+        px, pz, pth = self.loc.pose()
+        self._jx, self._jt, self._jth = (px, pz), self.h.t, pth
 
     def step_pose(self):
-        """编码器正解 + 陀螺 -> 预测；三路 ToF -> 修正。"""
-        h = self.h
-        w = h.wheel_rates()
-        R = P.WHEEL_R
-        fl, fr, rl, rr = (w["front left"], w["front right"], w["rear left"], w["rear right"])
-        vx = R / 4 * (fl + fr + rl + rr)
-        vy = R / 4 * (fl - fr - rl + rr)
-        wz = h.gyro_yaw_rate() - self.gbias
-        self.loc.predict(vx, vy, wz, h.dt)
+        vx, vy, _ = self.h.body_velocity()
+        self.loc.predict(vx, vy, self.h.gyro_yaw_rate() - self.gbias, self.h.dt)
         for k in ("left_front", "left_rear", "rear"):
-            self.loc.update(k, h.tof(k))
+            self.loc.update(k, self.h.tof(k))
 
     def see(self):
-        """跑一帧视觉，把结果并进世界系的已知表（去重 10 cm）。
-        车转得快时【不采】——图像和位姿不是同一时刻，投影出来会飘。
-        上一版没有这一条，同一个黄柱被记成 5 个点、散布 30 cm。"""
         if abs(self.h.gyro_yaw_rate() - self.gbias) > 0.6:
-            return
+            return                      # 转太快，图像与位姿不同时刻
         det = self.eye.detect()
         if det is None:
             return
-        self.last_vis = self.h.t
         for kind, bx, bz, npx, d in det:
-            wx, wz_ = self.loc.to_world(bx, bz)
-            if abs(wx) > P.ARENA_X / 2 - 0.02 or abs(wz_) > P.ARENA_Z / 2 - 0.02:
+            wx, wz = self.loc.to_world(bx, bz)
+            if abs(wx) > P.ARENA_X / 2 - 0.03 or abs(wz) > P.ARENA_Z / 2 - 0.03:
                 continue
-            for s in self.seen:
-                if math.hypot(s[1] - wx, s[2] - wz_) < 0.10:
-                    s[1], s[2] = 0.6 * s[1] + 0.4 * wx, 0.6 * s[2] + 0.4 * wz_
+            hit = None
+            for m in self.map:
+                if math.hypot(m[1] - wx, m[2] - wz) < 0.11:
+                    hit = m
                     break
-            else:
-                self.seen.append([kind, wx, wz_, 0])
-                log(self.h.t, "视觉发现 %s 于 (%.2f, %.2f)，距车 %.2f m（第 %d 个）"
-                    % (kind, wx, wz_, d, len(self.seen)))
+            if hit is None:
+                self.map.append([kind, wx, wz, 0, "todo"])
+                log(self.h.t, "视觉新增 %s (%.2f, %.2f) 距车 %.2f m —— 地图共 %d 个（待收 %d）"
+                    % (kind, wx, wz, d, len(self.map), self.n_todo()))
+            elif hit[4] == "todo":
+                hit[1] = 0.7 * hit[1] + 0.3 * wx
+                hit[2] = 0.7 * hit[2] + 0.3 * wz
 
-    def pick_target(self):
-        """红块 3 分、黄柱 2 分；同分取近的。试过两次还不成的排到最后。"""
-        best, bs = None, -1e9
+    def n_todo(self):
+        return sum(1 for m in self.map if m[4] == "todo")
+
+    def pick(self):
         x, z, _ = self.loc.pose()
-        for s in self.seen:
-            if s[3] >= P.INTAKE_MAX_RETRY:
+        best, bs = None, -1e9
+        for m in self.map:
+            if m[4] != "todo":
                 continue
-            # 贴墙 12 cm 以内的够不着（车头本身就有 297 mm），跳过免得一头撞上去
-            if (P.ARENA_X / 2 - abs(s[1]) < 0.12) or (P.ARENA_Z / 2 - abs(s[2]) < 0.12):
+            if (P.ARENA_X / 2 - abs(m[1]) < 0.12) or (P.ARENA_Z / 2 - abs(m[2]) < 0.12):
                 continue
-            score = (3.0 if s[0] == "red" else 2.0) - 1.2 * math.hypot(s[1] - x, s[2] - z) - 2.0 * s[3]
-            if score > bs:
-                bs, best = score, s
+            s = (3.0 if m[0] == "red" else 2.0) - 1.2 * math.hypot(m[1] - x, m[2] - z) - 2.0 * m[3]
+            if s > bs:
+                bs, best = s, m
         return best
 
     # ------------------------------------------------------------ 运动基元
-    def face(self, tx, tz):
-        """转到朝向目标。返回是否已对准。"""
-        x, z, th = self.loc.pose()
-        want = math.atan2(-(tz - z), tx - x)
-        err = wrap_pi(want - th)
-        if abs(err) < math.radians(4):
-            self.h.brake()
-            return True
-        self.h.drive(0.0, 0.0, max(-self.W_TURN, min(self.W_TURN, 2.2 * err)))
-        return False
-
     def drive_to(self, tx, tz, v, tol=0.05):
-        """开到目标点。返回 done / moving / blocked。大角度先原地转。"""
         x, z, th = self.loc.pose()
         d = math.hypot(tx - x, tz - z)
         if d < tol:
             self.h.brake()
             return "done"
-        want = math.atan2(-(tz - z), tx - x)
-        err = wrap_pi(want - th)
+        err = wrap_pi(math.atan2(-(tz - z), tx - x) - th)
         if abs(err) > math.radians(20):
             self.h.drive(0.0, 0.0, max(-self.W_TURN, min(self.W_TURN, 2.2 * err)))
             return "moving"
         clear = self.loc.wall_clearance()
         if clear < self.WALL_KEEP:
             self.h.brake()
-            return "blocked"          # 【硬停】。上一版留了 0.04 m/s 的下限，
-                                      # 于是永远在慢慢往墙里钻，停不下来
-        vv = min(v, (clear - self.WALL_KEEP) * 1.2)
-        self.h.drive(max(0.03, vv), 0.0, max(-0.25, min(0.25, 1.6 * err)))
+            return "blocked"
+        self.h.drive(max(0.03, min(v, (clear - self.WALL_KEEP) * 1.2)), 0.0,
+                     max(-0.25, min(0.25, 1.6 * err)))
         return "moving"
 
-    # ------------------------------------------------------------ 主状态机
+    # ------------------------------------------------------------ 主循环
     def run(self):
         h, t = self.h, self.h.t
-        if self.st != "calib":
+        if self.st != "boot":
             self.step_pose()
 
-        if self.st == "calib":
+        # 卡死看门狗：位置和转角都没进展才算卡住
+        px, pz, pth = self.loc.pose()
+        if not hasattr(self, "_jx"):
+            self._jx, self._jt, self._jth = (px, pz), t, pth
+        if (math.hypot(px - self._jx[0], pz - self._jx[1]) > self.JAM_MM
+                or abs(wrap_pi(pth - self._jth)) > math.radians(12)):
+            self._jx, self._jt, self._jth = (px, pz), t, pth
+        elif t - self._jt > self.JAM_S and self.st not in (
+                "evade", "intake", "unload", "boot", "sentry"):
+            log(t, "位姿 %.0f s 无进展，强制脱离" % self.JAM_S)
+            self._jt = t
+            self.go("evade")
+            return True
+
+        # ---------------- 开机自检 ----------------
+        if self.st == "boot":
             h.brake()
             if not self.entered:
                 self.entered = True
-                log(t, "上电：等 IMU 预热 1 s，静止标定陀螺零偏")
+                log(t, "① 开机自检：等 IMU 预热 %.0f s（材料说明给的启动时间），静止标定零偏"
+                    % P.IMU_WARMUP_S)
             if h.imu_ready():
                 self._gs += h.gyro_yaw_rate()
                 self._gn += 1
             if t - self.t0 > 3.0:
                 self.gbias = self._gs / max(1, self._gn)
-                log(t, "零偏 %.4f deg/s | 起点位姿 (%.2f, %.2f, %.0f deg) | ToF %s"
-                    % (math.degrees(self.gbias), *self.loc.pose()[:2],
-                       math.degrees(self.loc.pose()[2]),
+                log(t, "零偏 %.4f deg/s | ToF %s | 起点位姿 (%.2f, %.2f, %.0f°) sigma=(%.0f,%.0f)mm"
+                    % (math.degrees(self.gbias),
                        " ".join("%s=%s" % (k, "超量程" if h.tof(k) is None else "%.0f" % (h.tof(k) * 1000))
-                                for k in ("left_front", "left_rear", "rear"))))
-                self.go("search")
+                                for k in ("left_front", "left_rear", "rear")),
+                       *self.loc.pose()[:2], math.degrees(self.loc.pose()[2]),
+                       self.loc.sigma()[0] * 1000, self.loc.sigma()[1] * 1000))
+                self.go("scan")
             return True
 
         self.see()
 
-        # 卡死看门狗：位姿 6 s 内没动过就强制脱离。任何"等条件"的状态都必须有这一层，
-        # 否则一旦顶住就永远等下去（交接文档里点名的第一类坑）。
-        px, pz, pth = self.loc.pose()
-        if not hasattr(self, "_jx"):
-            self._jx, self._jt, self._jth = (px, pz), t, pth
-        # 原地转的时候位置本来就不变，只看 x,z 会把合法的转向判成卡住（上一版就是）。
-        # 所以位移和转角任一有进展都算在动。
-        if (math.hypot(px - self._jx[0], pz - self._jx[1]) > self.JAM_MM
-                or abs(wrap_pi(pth - self._jth)) > math.radians(12)):
-            self._jx, self._jt, self._jth = (px, pz), t, pth
-        elif t - self._jt > self.JAM_S and self.st not in ("evade", "intake", "unload"):
-            log(t, "位姿 %.0f s 内只动了 <%.0f mm，判定卡住，强制脱离"
-                % (self.JAM_S, self.JAM_MM * 1000))
-            self._jt = t
-            self.go("evade")
-            return True
-
-        if self.st == "search":
+        # ---------------- 原地扫视一圈 ----------------
+        if self.st == "scan":
             if not self.entered:
                 self.entered = True
-                self.wp = self.next_waypoint()
-                log(t, "搜索：弓字形第 %d 行，去 (%.2f, %.2f)" % (self.row + 1, *self.wp))
-            tgt = self.pick_target()
-            if tgt is not None:
-                self.target = tgt
-                log(t, "选定目标 %s (%.2f, %.2f)" % (tgt[0], tgt[1], tgt[2]))
-                self.go("approach")
-            elif self.drive_to(self.wp[0], self.wp[1], self.V_CRUISE,
-                               tol=0.10) in ("done", "blocked") or t - self.t0 > 40:
-                self.row += 1
-                self.wp = self.next_waypoint()
-                self.t0 = t
-                log(t, "到位，转下一段 (%.2f, %.2f)" % self.wp)
-            if t > self.DOCK_AT_S and self.unloaded == 0 and self.got > 0:
-                log(t, "比赛过半，先回仓卸一次（选材清单：不计数就用时间代替）")
-                self.go("dock")
-
-        elif self.st == "approach":
-            s = self.target
-            # 停在物块前 0.20 m —— 让物块正好落在铲板前刃与叶尖之间
-            x, z, th = self.loc.pose()
-            d = math.hypot(s[1] - x, s[2] - z)
-            stop = P.INTAKE_DOCK_X
-            if not self.entered:
-                self.entered = True
-                log(t, "接近 %s：当前距离 %.2f m，停在 %.2f m 处" % (s[0], d, stop))
-            if h.stall_seconds() > 0.4:
-                log(t, "接近途中顶住了，退开重来")
-                self.go("evade")
-            elif d <= stop or t - self.t0 > 25:
+                self.scan_yaw = 0.0
+                self._s0 = self.loc.pose()[2]
+                self._sig0 = self.loc.sigma()
+                log(t, "② 原地扫视一圈（%.2f rad/s，约 %.0f s）：定位收敛 + 建物块地图"
+                    % (self.W_SCAN, 2 * math.pi / self.W_SCAN))
+            h.drive(0.0, 0.0, self.W_SCAN)
+            self.scan_yaw += (h.gyro_yaw_rate() - self.gbias) * h.dt
+            if self.scan_yaw > 2 * math.pi or t - self.t0 > 2 * math.pi / self.W_SCAN + 12:
                 h.brake()
-                log(t, "到达进料位：物块在车体 x=%.3f m（甜点 %.3f m）" % (d, stop))
-                self.go("intake")
+                s = self.loc.sigma()
+                log(t, "扫视完成：地图 %d 个（待收 %d），位姿 sigma %.0f->%.0f mm / %.1f->%.1f°"
+                    % (len(self.map), self.n_todo(), self._sig0[0] * 1000, s[0] * 1000,
+                       math.degrees(self._sig0[2]), math.degrees(s[2])))
+                self.go("plan")
+
+        # ---------------- 决策 ----------------
+        elif self.st == "plan":
+            h.brake()
+            if self.got >= self.CAPACITY:
+                log(t, "车上估计已有 %d 个（容量 %d），回仓卸货" % (self.got, self.CAPACITY))
+                self.go("dock")
+            elif t > self.DOCK_AT_S and self.unloaded == 0 and self.got > 0:
+                log(t, "比赛过半且车上有料，先回仓卸一次（不依赖计数的兜底）")
+                self.go("dock")
+            elif t > self.MATCH_S - self.RESERVE_S and self.got > 0:
+                log(t, "只剩 %.0f s，够回仓不够再收一个了，收手回仓" % (self.MATCH_S - t))
+                self.go("dock")
             else:
-                r = self.drive_to(s[1], s[2],
-                                  self.V_APPROACH if d < 0.5 else self.V_CRUISE, tol=stop)
-                if r == "blocked":
-                    log(t, "目标够不着（墙距 %.0f mm < 下限 %.0f mm），放弃这一个"
-                        % (self.loc.wall_clearance() * 1000, self.WALL_KEEP * 1000))
-                    s[3] = P.INTAKE_MAX_RETRY
-                    self.go("search")
+                tgt = self.pick()
+                if tgt is not None:
+                    self.target = tgt
+                    log(t, "③ 选定 %s (%.2f, %.2f)，待收 %d 个" % (tgt[0], tgt[1], tgt[2], self.n_todo()))
+                    self.go("approach")
+                elif self.spot < len(self.SCAN_SPOTS):
+                    log(t, "看不到料了，去第 %d 个观察点再扫一圈" % (self.spot + 1))
+                    self.go("goto_spot")
+                elif not self.final_scan_done:
+                    self.final_scan_done = True
+                    log(t, "④ 收尾扫视：原地再转一圈确认清场")
+                    self.go("scan")
+                elif self.got > 0:
+                    log(t, "⑤ 清场确认，回仓卸货收尾（累计收走估计 %d 个）" % self.collected)
+                    self.go("dock")
+                else:
+                    self.go("sentry")
+
+        elif self.st == "goto_spot":
+            sp = self.SCAN_SPOTS[self.spot]
+            if not self.entered:
+                self.entered = True
+                log(t, "前往观察点 (%.2f, %.2f)" % sp)
+            r = self.drive_to(sp[0], sp[1], self.V_CRUISE, tol=0.12)
+            if r in ("done", "blocked") or t - self.t0 > 40:
+                self.spot += 1
+                h.brake()
+                self.go("scan")
+
+        # ---------------- 接近 / 进料 ----------------
+        elif self.st == "approach":
+            m = self.target
+            x, z, _ = self.loc.pose()
+            d = math.hypot(m[1] - x, m[2] - z)
+            if not self.entered:
+                self.entered = True
+                log(t, "接近 %s：%.2f m -> 停在甜点 %.3f m" % (m[0], d, P.INTAKE_DOCK_X))
+            if h.stall_seconds() > 0.4:
+                log(t, "接近途中顶住，脱离")
+                self.go("evade")
+            elif d <= P.INTAKE_DOCK_X or t - self.t0 > 25:
+                h.brake()
+                log(t, "到位：物块在车体 x=%.3f m" % d)
+                self.go("intake")
+            elif self.drive_to(m[1], m[2], self.V_APPROACH if d < 0.5 else self.V_CRUISE,
+                               tol=P.INTAKE_DOCK_X) == "blocked":
+                log(t, "够不着（墙距 %.0f mm），标记为 unreachable" % (self.loc.wall_clearance() * 1000))
+                m[4] = "unreachable"
+                self.go("plan")
 
         elif self.st == "intake":
             h.brake()
@@ -448,103 +474,111 @@ class Auto:
                 self.entered = True
                 self.intake.start()
             self.intake.run()
-            if self.intake.st == "verify" and not getattr(self, "_vfed", False):
+            if self.intake.st == "verify" and not self._vfed:
                 self._vfed = True
                 det = self.eye.detect()
                 if det is not None:
-                    near = [d for d in det if d[4] < 0.35]
+                    near = [q for q in det if q[4] < 0.35]
                     self.intake.vision_gone = (len(near) == 0)
-                    log(t, "视觉复核：车头 0.35 m 内还有 %d 个色块 -> %s"
-                        % (len(near), "物块已进去" if not near else "还在原地"))
+                    log(t, "视觉复核：车头 0.35 m 内 %d 个色块 -> %s"
+                        % (len(near), "已收进去" if not near else "还在原地"))
             if self.intake.st != "verify":
                 self._vfed = False
             if not self.intake.busy():
                 if self.intake.done_ok:
                     self.got += 1
-                    if self.target in self.seen:
-                        self.seen.remove(self.target)
-                    log(t, "已收 %d 个" % self.got)
-                    self.go("dock" if self.got >= self.CAPACITY else "search")
+                    self.collected += 1
+                    self.target[4] = "done"
+                    dup = 0
+                    for m in self.map:
+                        if (m is not self.target and m[4] == "todo" and m[0] == self.target[0]
+                                and math.hypot(m[1] - self.target[1],
+                                               m[2] - self.target[2]) < 0.18):
+                            m[4] = "done"       # 同一处的重复条目，别再跑一趟
+                            dup += 1
+                    log(t, "收到一个（车上 %d，累计 %d，地图待收 %d%s）"
+                        % (self.got, self.collected, self.n_todo(),
+                           "，顺带合并 %d 条重复" % dup if dup else ""))
                 else:
                     self.target[3] += 1
-                    self.go("search")
+                    if self.target[3] >= P.INTAKE_MAX_RETRY:
+                        self.target[4] = "unreachable"
+                self.go("plan")
+
+        # ---------------- 清完场后的待命复查 ----------------
+        elif self.st == "sentry":
+            h.brake()
+            if not self.entered:
+                self.entered = True
+                log(t, "场上看起来已清空、车也空了。**不提前退出**，原地待命，"
+                       "每 %.0f s 重新巡视一遍两个观察点复查漏网的" % self.SENTRY_S)
+            if self.n_todo() > 0:
+                log(t, "待命时又看到料，恢复收集")
+                self.go("plan")
+            elif t - self.t0 > self.SENTRY_S:
+                self.spot = 0                    # 允许再巡一轮观察点
+                self.final_scan_done = False
+                log(t, "复查：重新巡视观察点")
+                self.go("scan")
 
         elif self.st == "evade":
-            # 退到【位姿真的退出来了】才算完，不是退够时间就算完。
-            # 顶死时轮子空转、按时间算根本没脱离 —— 上一版就在这里反复循环。
             if not self.entered:
                 self.entered = True
                 self.p0 = self.loc.pose()[:2]
-                self.evades = getattr(self, "evades", 0) + 1
-                log(t, "脱离第 %d 次：先倒退 140 mm，再转开" % self.evades)
-            x0, z0, _ = self.loc.pose()
-            moved = math.hypot(x0 - self.p0[0], z0 - self.p0[1])
+            moved = math.hypot(self.loc.pose()[0] - self.p0[0], self.loc.pose()[1] - self.p0[1])
             if moved < 0.14 and t - self.t0 < 3.0:
                 h.drive(-0.14, 0.0, 0.0)
             elif t - self.t0 < 3.0 + math.pi / 2 / self.W_TURN + 0.6:
                 h.drive(0.0, 0.0, self.W_TURN)
             else:
                 h.brake()
-                if moved < 0.05 and self.evades >= 3:
-                    log(t, "连退 3 次都没脱离（只退了 %.0f mm），把当前目标标为够不着"
-                        % (moved * 1000))
-                    if self.target is not None:
-                        self.target[3] = P.INTAKE_MAX_RETRY
-                    self.evades = 0
-                log(t, "脱离完成，实际退了 %.0f mm，回到搜索" % (moved * 1000))
-                self.go("search")
+                log(t, "脱离完成（退了 %.0f mm）" % (moved * 1000))
+                self.go("plan")
 
+        # ---------------- 卸货 ----------------
         elif self.st == "dock":
-            # 目标区在角落，斜 45° 顶进去（车宽 347 > 目标区进深 200，必须斜着）
             zx = -P.ARENA_X / 2 + P.TARGET_ZONE[0] / 2
             zz = -P.ARENA_Z / 2 + P.TARGET_ZONE[1] / 2
             ax, az = zx + 0.34, zz + 0.34
             if not self.entered:
                 self.entered = True
                 self.docked = False
-                log(t, "回仓：先到集结点 (%.2f, %.2f)，再斜 45° 顶进角落" % (ax, az))
+                log(t, "⑥ 回仓：集结点 (%.2f, %.2f) -> 斜 45° 顶进角落" % (ax, az))
             if not self.docked:
-                if self.drive_to(ax, az, self.V_CRUISE,
-                                  tol=0.08) in ("done", "blocked") or t - self.t0 > 40:
+                if self.drive_to(ax, az, self.V_CRUISE, tol=0.08) in ("done", "blocked") \
+                        or t - self.t0 > 40:
                     self.docked = True
                     self.t0 = t
             else:
-                if self.face(zx, zz) and (self.loc.wall_clearance() < 0.34 or t - self.t0 > 12):
+                err = wrap_pi(math.atan2(-(zz - self.loc.pose()[1]), zx - self.loc.pose()[0])
+                              - self.loc.pose()[2])
+                if abs(err) > math.radians(4):
+                    h.drive(0.0, 0.0, max(-self.W_TURN, min(self.W_TURN, 2.2 * err)))
+                elif self.loc.wall_clearance() > 0.36 and t - self.t0 < 15:
+                    h.drive(0.08, 0.0, 0.0)
+                else:
                     h.brake()
-                    log(t, "对接完成，位姿 (%.2f, %.2f, %.0f deg)，sigma=(%.0f,%.0f) mm"
+                    log(t, "对接完成 (%.2f, %.2f, %.0f°) sigma=(%.0f,%.0f)mm"
                         % (*self.loc.pose()[:2], math.degrees(self.loc.pose()[2]),
                            self.loc.sigma()[0] * 1000, self.loc.sigma()[1] * 1000))
                     self.go("unload")
-                elif self.face(zx, zz):
-                    self.drive_to(zx, zz, 0.08, tol=0.02)
 
         elif self.st == "unload":
             h.brake()
             if not self.entered:
                 self.entered = True
-                log(t, "卸料：铲板抬起让路，推板推出 %.0f mm" % (P.PUSHER_STROKE * 1000))
+                log(t, "卸料：铲板抬起让路 -> 推板推出 %.0f mm" % (P.PUSHER_STROKE * 1000))
             h.servo("scoop", P.SCOOP_LIFT, speed=P.SCOOP_W_MAX)
             h.servo("pusher", P.PUSHER_STROKE, speed=P.PUSHER_V_MAX * 0.6)
-            if h.servo_pos("pusher") > P.PUSHER_STROKE * 0.95 or t - self.t0 > 10:
+            if t - self.t0 > 11:
                 h.servo("pusher", 0.0, speed=P.PUSHER_V_MAX)
                 h.servo("scoop", 0.0, speed=P.SCOOP_W_MAX)
-                if t - self.t0 > 12:
-                    self.unloaded += 1
-                    self.got = 0
-                    log(t, "卸料完毕（第 %d 次），退出目标区继续搜索" % self.unloaded)
-                    self.go("search")
+            if t - self.t0 > 15:
+                self.unloaded += 1
+                log(t, "卸料完毕（第 %d 次），车上清零，继续" % self.unloaded)
+                self.got = 0
+                self.go("plan")
         return True
-
-    def front_offset(self):
-        return P.PADDLE_PIVOT[0] + P.PADDLE_BLADE_R1
-
-    def next_waypoint(self):
-        """弓字形航点。行距 0.60 m 来自相机 1 m 处的横向半宽 0.71 m，留 15% 重叠。"""
-        n = self.row
-        rows = int((P.ARENA_Z - 0.5) / self.ROW_PITCH) + 1
-        zr = -P.ARENA_Z / 2 + 0.28 + (n // 2 % rows) * self.ROW_PITCH
-        xr = (P.ARENA_X / 2 - 0.35) if (n % 2 == 0) else (-P.ARENA_X / 2 + 0.35)
-        return (xr, min(P.ARENA_Z / 2 - 0.25, zr))
 
 
 def wrap_pi(a):
@@ -705,50 +739,393 @@ class Patrol:
 
 # ==================================================================== 底盘标定
 class DriveCal:
-    """按【真实额定】电机重测底盘特性。上一版世界文件给的 maxTorque 0.50 N·m
-    比实物堵转还大 3 倍，'动力不是瓶颈'那个结论是在假电机上得出的。"""
+    """底盘特性标定。**"电机算法要仔细调试"这句话得先有数据，才轮到改增益。**
 
-    SEGS = [("直行 100%", (1, 0, 0), 3.0), ("直行 50%", (0.5, 0, 0), 3.0),
-            ("横移左 100%", (0, 1, 0), 3.0), ("原地左转", (0, 0, 1), 3.0)]
+    测四件事，每件都对应一个明确的决策：
+
+      1) 稳态增益  指令 v -> 实际 v。差一截说明速度环权限不够，或摩擦把它吃了。
+                   决定：KP_W / KI_W 往哪调、各挡速度上限设多少。
+      2) 阶跃响应  上升时间 / 超调 / 稳态误差。
+                   决定：增益是欠阻尼(超调大)还是过阻尼(上升慢)。
+      3) 打滑      编码器说轮子转了这么多，陀螺/ToF 说车实际只动了这么多。
+                   麦轮辊子本来就在滑，这是【构型固有量、不是 bug】；
+                   但它决定里程计能不能用、EKF 的过程噪声该给多大。
+      4) 额定占用  每段峰值/均值扭矩占额定的百分比、超额定时长、占空比饱和比例。
+                   你的硬约束是不许超额定 —— 哪一段超了就压哪一段的速度上限，
+                   而不是全局降速把整车拖慢。
+
+    【为什么每段要"去-回"各跑一次】
+    只跑正向的话，3 m x 2 m 的场地里跑几段就顶到墙上，后面的数据全是撞墙数据。
+    正向测量、反向原速返回，净位移约等于零，起点放哪都能测完整套。
+    反向段【不计入统计】，只用来回位。
+
+    【为什么最后一段是"直行 + 微转"】
+    drive() 的注释里写着麦轮"平移和旋转不能同时给"，但 Auto 的 drive_to()
+    在小角度误差时确实是同时发的（vx 加 |wz|<=0.25）。这段就是去量这个组合
+    到底掉多少效率 —— 掉得多就把 drive_to 改成"先转正再走"。
+    """
+
+    HOME_XZ = (0.0, 0.0)          # 开测前先摆到场地中央
+    HOME_TH = 0.0                 # 车头对着长边（3 m 方向），给 0.30 m/s 那段留够跑道
+    SETUP_CAP_S = 45.0
+    SETTLE = 1.0                  # 前 1 s 是限斜率爬坡段，不计入稳态统计
+    WINDOW = 2.0                  # 之后 2 s 作为稳态窗口
+    DUR = SETTLE + WINDOW
+    SEGS = [
+        ("直行 0.10", 0.10, 0.0, 0.0),
+        ("直行 0.16", 0.16, 0.0, 0.0),
+        ("直行 0.22", 0.22, 0.0, 0.0),
+        ("直行 0.30", 0.30, 0.0, 0.0),
+        ("横移 0.10", 0.0, 0.10, 0.0),
+        ("横移 0.16", 0.0, 0.16, 0.0),
+        ("自转 0.35", 0.0, 0.0, 0.35),
+        ("自转 0.80", 0.0, 0.0, 0.80),
+        ("自转 1.20", 0.0, 0.0, 1.20),
+        ("直行0.16+转0.20", 0.16, 0.0, 0.20),
+    ]
 
     def __init__(self, hal):
         self.h = hal
+        self.loc = Localizer()
         self.i = 0
+        self.phase = 0            # 0 = 正向（测量）  1 = 反向（回位，不测）
         self.t0 = 0.0
-        self.x0 = 0.0
-        self.vmax = 0.0
+        self.st = "calib"
         self.entered = False
+        self.rows = []
+        self.gbias = 0.0
+        self._gs, self._gn = 0.0, 0
+        self.home = None
+        self._seg_reset()
 
-    def odo(self):
-        a = self.h.wheel_angles()
-        return sum(a.values()) / 4.0 * P.WHEEL_R
+    # ------------------------------------------------------------ 每段清零
+    def _seg_reset(self):
+        self.enc_w = [0.0, 0.0]   # 编码器在【世界系】积分出的位移
+        self.enc_yaw = 0.0        # 编码器正解积分出的转角
+        self.gyro_yaw = 0.0       # 陀螺积分出的转角（与编码器无关，用来算旋转打滑）
+        self.acc = [0.0, 0.0, 0.0, 0.0]      # 均值累加：bvx, bvy, gz(对地), bwz(轮速环)
+        self.n = 0
+        self.tq_peak = 0.0
+        self.tq_sum = 0.0
+        self.tq_n = 0
+        self.over_s = 0.0
+        self.sat_s = 0.0
+        self.vpeak = 0.0
+        self.rise = None
+        self.armed = False        # 速度先掉到指令的一半以下，才开始算上升时间/超调
+        self.tof0 = None          # 稳态窗口起点的三路 ToF 原始读数
+        self.snap = None          # 稳态窗口终点的快照（ToF / EKF / 编码器积分）
+        self.p_start = None
+        self.t_win = None
+        self.t_end = None
+        self.trunc = False
 
+    # ------------------------------------------------------------ 布场
+    def _setup(self):
+        """把车摆到场地中央、车头对准长边再开测。
+
+        为什么非做不可：裁判给的起点是 (%.2f, %.2f) 朝 %.0f deg，
+        沿车头到墙只有不到 0.8 m，而 0.30 m/s 那段光正向就要跑 0.83 m。
+        不先布场，后面几段全是"顶着墙测出来的"，数据没法看
+        （离线走查里 10 段被截断了 4 段，就是漏了这一步）。
+        """
+        h = self.h
+        x, z, th = self.loc.x, self.loc.z, self.loc.th
+        d = math.hypot(self.HOME_XZ[0] - x, self.HOME_XZ[1] - z)
+        if d > 0.08 and not getattr(self, "_placed", False):
+            err = wrap_pi(math.atan2(-(self.HOME_XZ[1] - z), self.HOME_XZ[0] - x) - th)
+            if abs(err) > math.radians(12):
+                h.drive(0.0, 0.0, max(-0.8, min(0.8, 2.0 * err)))
+            else:
+                h.drive(min(0.20, 0.6 * d + 0.05), 0.0, max(-0.2, min(0.2, 1.2 * err)))
+            return False
+        self._placed = True
+        err = wrap_pi(self.HOME_TH - th)
+        if abs(err) > math.radians(3):
+            h.drive(0.0, 0.0, max(-0.8, min(0.8, 2.0 * err)))
+            return False
+        h.brake()
+        return True
+
+    # ------------------------------------------------------------ 主循环
     def run(self):
         h, t = self.h, self.h.t
+
+        # ---- 陀螺零偏静止标定（和 Auto 用的是同一套流程）----
+        if self.st == "calib":
+            h.brake()
+            if h.imu_ready():
+                self._gs += h.gyro_yaw_rate()
+                self._gn += 1
+            if t > 3.0:
+                self.gbias = self._gs / max(1, self._gn)
+                self.st = "setup"
+                self.t0 = t
+                log(t, "陀螺零偏 %.4f deg/s；先把车摆到场地中央 (%.2f, %.2f) 且车头朝 +X"
+                    % (math.degrees(self.gbias), *self.HOME_XZ))
+            return True
+
+        # ---- 布场：摆到中央、车头对长边 ----
+        if self.st == "setup":
+            bvx, bvy, _ = h.body_velocity()
+            gz = h.gyro_yaw_rate() - self.gbias
+            self.loc.predict(bvx, bvy, gz, h.dt)
+            for k in ("left_front", "left_rear", "rear"):
+                self.loc.update(k, h.tof(k))
+            if self._setup() or t - self.t0 > self.SETUP_CAP_S:
+                h.brake()
+                self.st = "run"
+                self.t0 = t
+                log(t, "布场完毕：位姿 (%.2f, %.2f, %.0f deg)，车头方向余量 %.2f m。"
+                       "陀螺零偏 %.4f deg/s；%d 段 x (正向 %.0f s 测量 + 反向 %.0f s 回位)"
+                    % (self.loc.x, self.loc.z, math.degrees(self.loc.th),
+                       self.loc.wall_clearance(),
+                       math.degrees(self.gbias), len(self.SEGS), self.DUR, self.DUR))
+                log(t, "%-16s %7s %7s %7s %6s %6s %6s %6s %6s"
+                    % ("段", "指令", "轮速环", "对地", "环达成", "打滑", "上升", "超调", "峰扭"))
+            return True
+
         if self.i >= len(self.SEGS):
             h.brake()
             if not self.entered:
                 self.entered = True
-                log(t, h.report())
+                self.st = "done"
+                self._summary()
             return t - self.t0 < 3.0
-        name, (a, b, c), dur = self.SEGS[self.i]
-        if t - self.t0 > dur + 1.0:
-            log(t, "%-12s 位移 %.3f m  峰值轮速 %.2f rad/s (%.0f%% 空载)"
-                % (name, self.odo() - self.x0, self.vmax, 100 * self.vmax / P.MOTOR_NOLOAD_W))
-            self.i += 1
+
+        name, vx, vy, wz = self.SEGS[self.i]
+        sign = 1.0 if self.phase == 0 else -1.0
+        el = t - self.t0
+
+        # ---- 位姿（正向段要用 EKF 位移当平移真值的替身）----
+        bvx, bvy, bwz = h.body_velocity()
+        gz = h.gyro_yaw_rate() - self.gbias
+        self.loc.predict(bvx, bvy, gz, h.dt)
+        self.tof_now = {k: h.tof(k) for k in ("left_front", "left_rear", "rear")}
+        for k, v in self.tof_now.items():
+            self.loc.update(k, v)
+
+        # 每对段的出发点：反向段要照着它回位，否则限斜率造成的正反不对称
+        # 会让车每跑一对就往前净漂 100 mm 上下，跑到第七八段就贴到墙上了。
+        if self.phase == 0 and self.home is None:
+            self.home = (self.loc.x, self.loc.z)
+
+        rotonly = (vx == 0 and vy == 0)
+        back = math.hypot(self.loc.x - self.home[0], self.loc.z - self.home[1]) \
+            if self.home else 0.0
+
+        # ---- 正向段：撞墙前主动收（用位姿算余量，不是靠撞）----
+        moving_dir = math.atan2(vy, vx) if not rotonly else 0.0
+        if self.phase == 0 and not rotonly and el < self.DUR \
+                and self.loc.wall_clearance(moving_dir) < P.WALL_KEEP:
+            log(t, "%-16s 运动方向墙距只剩 %.0f mm，本段提前收（数据标记为截断）"
+                % (name, self.loc.wall_clearance(moving_dir) * 1000))
+            self.trunc = True
+            h.brake()
+            self.t0 = t - self.DUR - 0.5              # 直接跳到收尾
+            return True
+
+        # ---- 段结束 ----
+        done = el > self.DUR + 0.6
+        if self.phase == 1 and not rotonly:
+            # 反向段跑到"回到出发点 60 mm 内"为止，最多再多给 4 s
+            done = (back < 0.06 and el > 0.5) or el > self.DUR + 4.0
+        if done:
+            if self.phase == 0:
+                self._finish(name, vx, vy, wz)
+                self.phase = 1
+            else:
+                self.phase = 0
+                self.i += 1
+                self.home = None
             self.t0 = t
-            self.x0 = self.odo()
-            self.vmax = 0.0
+            self._seg_reset()
             h.brake()
             return True
-        if t - self.t0 < dur:
-            h.set_wheel_duty({w: a * 1.0 + b * s2 + c * s3
-                              for w, s2, s3 in (("front left", +1, -1), ("front right", -1, +1),
-                                                ("rear left", -1, -1), ("rear right", +1, +1))})
-            self.vmax = max(self.vmax, max(abs(v) for v in h.wheel_rates().values()))
-        else:
+
+        if el > self.DUR and not (self.phase == 1 and not rotonly):
             h.brake()
+            return True
+
+        h.drive(sign * vx, sign * vy, sign * wz)
+
+        # ---- 采样（只在正向段）----
+        if self.phase == 0:
+            c, s = math.cos(self.loc.th), math.sin(self.loc.th)
+            self.enc_w[0] += (bvx * c - bvy * s) * h.dt
+            self.enc_w[1] += (-bvx * s - bvy * c) * h.dt
+            self.enc_yaw += bwz * h.dt
+            self.gyro_yaw += gz * h.dt
+            tq = max(abs(v) for v in h.wheel_torques().values())
+            self.tq_peak = max(self.tq_peak, tq)
+            self.tq_sum += tq
+            self.tq_n += 1
+            if tq > P.MOTOR_RATED_NM:
+                self.over_s += h.dt
+            if max(abs(v) for v in h.wheel_duty().values()) > 0.995:
+                self.sat_s += h.dt
+            # 主分量的实际值：平移看合速度，纯自转看角速度
+            v_now = abs(bwz) if (vx == 0 and vy == 0) else math.hypot(bvx, bvy)
+            cmd = abs(wz) if (vx == 0 and vy == 0) else math.hypot(vx, vy)
+            if not self.armed:
+                # 上一段刹车后还有余速时不能开始计时，否则"上升 0.01 s、超调 172%"
+                # 这种假数会混进结论里（离线走查抓到过）。
+                self.armed = v_now < 0.5 * cmd
+                self.t_arm = el
+            else:
+                self.vpeak = max(self.vpeak, v_now)
+                if self.rise is None and v_now > 0.9 * cmd:
+                    self.rise = el - self.t_arm      # 从真正起步那一刻算起
+            if el >= self.SETTLE:
+                if self.p_start is None:
+                    self.p_start = (self.loc.x, self.loc.z, self.loc.th, self.enc_w[0],
+                                    self.enc_w[1], self.enc_yaw, self.gyro_yaw)
+                    self.t_win = t
+                    self.tof0 = dict(self.tof_now)
+                self.acc[0] += bvx
+                self.acc[1] += bvy
+                self.acc[2] += gz
+                self.acc[3] += bwz
+                self.n += 1
+                self.t_end = t
+                self.snap = (dict(self.tof_now), self.loc.x, self.loc.z,
+                             self.enc_w[0], self.enc_w[1], self.enc_yaw, self.gyro_yaw)
         return True
+
+    # ------------------------------------------------------------ 一段收尾
+    def _finish(self, name, vx, vy, wz):
+        rot = (vx == 0 and vy == 0)
+        cmd = abs(wz) if rot else math.hypot(vx, vy)
+        if not self.n or self.p_start is None or self.t_end is None or self.snap is None:
+            log(self.h.t, "%-16s 稳态窗口里一个样本都没采到（多半是提前截断），本段记为无效"
+                % name)
+            self.rows.append(dict(name=name, cmd=cmd, loop=0.0, ground=0.0, r_loop=0.0,
+                                  r_ground=0.0, slip=float("nan"), ref="-", rise=None,
+                                  over=0.0, tq_peak=self.tq_peak, tq_mean=0.0,
+                                  over_s=self.over_s, sat_s=self.sat_s, d_enc=0.0,
+                                  d_ref=0.0, trunc=1, valid=0))
+            return
+        avx, avy, agz, abwz = (a / self.n for a in self.acc)
+        dt_win = max(1e-3, self.t_end - self.t_win)
+
+        # 【两个达成率必须分开看】
+        #   loop   = 编码器说车走了多快 -> 速度环干得好不好，调 KP/KI 看这个
+        #   ground = 陀螺/ToF 说车实际走了多快 -> 真实运动，规划用这个
+        # 麦轮的辊子在滑，两者差多少就是打滑，差值【不是 bug 是构型固有量】。
+        tofE, ekfx, ekfz, encx, encz, encyaw, gyroyaw = self.snap
+        if rot:
+            d_enc = abs(encyaw - self.p_start[5])
+            d_ref = abs(gyroyaw - self.p_start[6])
+            ref_name = "陀螺"
+            loop, ground = abs(abwz), abs(agz)
+        else:
+            d_enc = math.hypot(encx - self.p_start[3], encz - self.p_start[4])
+            d_ekf = math.hypot(ekfx - self.p_start[0], ekfz - self.p_start[1])
+            # 【为什么不用 EKF 位移当对地真值】EKF 的预测步用的就是编码器速度，
+            # 打滑时它跟着编码器一起错，只有 ToF 修正把它往回拉一点点 ——
+            # 离线注入 12% 打滑，EKF 只量出 7%。所以对地位移直接用【原始 ToF 读数差】：
+            #   前后运动 -> 后向 ToF（车体 -X）读数增量就是走了多远；
+            #   左右横移 -> 侧向 ToF（车体 +Y 就是它们的朝向）读数减量就是走了多远。
+            # 这条链路完全不经过编码器，才有资格当参照。
+            key = "rear" if abs(vx) >= abs(vy) else "left_front"
+            now = tofE.get(key)
+            d_tof = (abs(now - self.tof0[key])
+                     if (self.tof0 and self.tof0.get(key) is not None and now is not None)
+                     else None)
+            if abs(wz) > 0.05:
+                # 走曲线时 ToF 射线自己在扫，读数差不再等于路程 —— 这条路不能用
+                d_ref, ref_name = d_ekf, "EKF(带转动,偏乐观)"
+            elif d_tof is None or d_tof < 0.02:
+                d_ref, ref_name = d_ekf, "EKF(ToF超量程,偏乐观)"
+            else:
+                d_ref, ref_name = d_tof, "ToF原始"
+            loop, ground = math.hypot(avx, avy), d_ref / dt_win
+        slip = 1.0 - d_ref / d_enc if d_enc > 1e-6 else float("nan")
+
+        over = 100.0 * self.vpeak / loop - 100.0 if loop > 1e-6 else 0.0
+        tq_mean = self.tq_sum / max(1, self.tq_n)
+        row = dict(name=name, cmd=cmd, loop=loop, ground=ground,
+                   r_loop=loop / cmd if cmd else 0.0, r_ground=ground / cmd if cmd else 0.0,
+                   slip=slip, ref=ref_name, rise=self.rise, over=over,
+                   tq_peak=self.tq_peak, tq_mean=tq_mean, over_s=self.over_s,
+                   sat_s=self.sat_s, d_enc=d_enc, d_ref=d_ref, trunc=int(self.trunc), valid=1,
+                   d_ekf=(d_ekf if not rot else float("nan")))
+        self.rows.append(row)
+        log(self.h.t, "%-16s %7.3f %7.3f %7.3f %5.0f%% %5.0f%% %6s %5.0f%% %5.0f%%%s"
+            % (name, cmd, loop, ground, 100 * row["r_loop"], 100 * slip,
+               ("%.2fs" % self.rise) if self.rise else "未达标",
+               over, 100 * self.tq_peak / P.MOTOR_RATED_NM,
+               "  [截断]" if self.trunc else ""))
+
+    # ------------------------------------------------------------ 全局结论
+    def _summary(self):
+        t = self.h.t
+        log(t, "=" * 78)
+        log(t, "标定汇总（指令/轮速环/对地/环达成/地达成/打滑/峰扭%额定/均扭%额定/超额定s/饱和s）")
+        for r in self.rows:
+            log(t, "  %-16s %6.3f %6.3f %6.3f %5.0f%% %5.0f%% %5.0f%%(%s) %5.0f%% %5.0f%% %5.2f %5.2f%s"
+                % (r["name"], r["cmd"], r["loop"], r["ground"], 100 * r["r_loop"],
+                   100 * r["r_ground"], 100 * r["slip"], r["ref"],
+                   100 * r["tq_peak"] / P.MOTOR_RATED_NM, 100 * r["tq_mean"] / P.MOTOR_RATED_NM,
+                   r["over_s"], r["sat_s"], "  [无效]" if not r["valid"] else
+                   ("  [截断]" if r["trunc"] else "")))
+        bad = [r["name"] for r in self.rows if not r["valid"]]
+        if bad:
+            log(t, "⚠ 这些段没测出来，结论里不算数：%s" % "、".join(bad))
+        try:
+            import csv
+            with open(os.path.join(RESULTS, "drivecal.csv"), "w", newline="",
+                      encoding="utf-8-sig") as fp:
+                w = csv.DictWriter(fp, fieldnames=list(self.rows[0].keys()))
+                w.writeheader()
+                w.writerows(self.rows)
+            log(t, "逐段数据已写 results/drivecal.csv")
+        except Exception as e:
+            log(t, "写 csv 失败：%s" % e)
+
+        # ---- 把数据翻译成"该怎么改" ----
+        log(t, "-" * 78)
+        ok_rows = [r for r in self.rows if r["valid"]]
+        lin = [r for r in ok_rows if r["name"].startswith("直行") and "转" not in r["name"]]
+        rot = [r for r in ok_rows if r["name"].startswith("自转")]
+        mix = [r for r in ok_rows if "+转" in r["name"]]
+        if lin:
+            worst = min(lin, key=lambda r: r["r_loop"])
+            if worst["r_loop"] < 0.85:
+                log(t, "结论·速度环：直行最差达成率只有 %.0f%%（%s）。"
+                       "稳态差这么多是【比例权限不足】，建议 KP_W %.2f -> %.2f 后重测；"
+                       "若同时 sat_s>0 说明已经饱和，那就不是增益问题，是速度指令超出电机能力。"
+                    % (100 * worst["r_loop"], worst["name"], CarHAL.KP_W, CarHAL.KP_W * 1.6))
+            else:
+                log(t, "结论·速度环：直行达成率 %.0f%%~%.0f%%，稳态没问题，增益不用动。"
+                    % (100 * min(r["r_loop"] for r in lin), 100 * max(r["r_loop"] for r in lin)))
+            ov = max(r["over"] for r in lin)
+            if ov > 20:
+                log(t, "结论·阻尼：直行超调 %.0f%% 偏大，KI_W %.2f -> %.2f 或加大限斜率时间。"
+                    % (ov, CarHAL.KI_W, CarHAL.KI_W * 0.6))
+            slips = [r["slip"] for r in lin if r["slip"] == r["slip"]]
+            if slips:
+                log(t, "结论·里程计：直行打滑 %.0f%%~%.0f%%。EKF 平移过程噪声当前按 0.35·|vx| 给，"
+                       "%s。" % (100 * min(slips), 100 * max(slips),
+                                "量级对得上，不用改" if max(slips) < 0.40
+                                else "实测比这个大，应把 localize.py 里 q_lin 的系数提到 %.2f" % (max(slips) * 1.2)))
+        if rot:
+            r = max(rot, key=lambda q: q["tq_peak"])
+            log(t, "结论·自转代价：最费力的一挡 %s 峰值扭矩 %.0f%% 额定、超额定 %.2f s。%s"
+                % (r["name"], 100 * r["tq_peak"] / P.MOTOR_RATED_NM, r["over_s"],
+                   "在额定内，扫视转速可以按 %.2f rad/s 用。" % r["cmd"] if r["tq_peak"] <= P.MOTOR_RATED_NM
+                   else "超额定 —— 扫视/转向的角速度上限必须压到不超额定的那一挡。"))
+            ok = [q for q in rot if q["tq_peak"] <= P.MOTOR_RATED_NM]
+            log(t, "  不超额定的最高自转速度：%s"
+                % ("%.2f rad/s" % max(q["cmd"] for q in ok) if ok else "没有 —— 任何转速都超，得先查摩擦或减速"))
+        if mix and lin:
+            base = min(lin, key=lambda r: abs(r["cmd"] - 0.16))
+            log(t, "结论·平移+旋转合成：单独直行 0.16 达成 %.0f%%，加 0.20 rad/s 自转后达成 %.0f%%。%s"
+                % (100 * base["r_loop"], 100 * mix[0]["r_loop"],
+                   "掉得不多，drive_to 可以继续边走边修向。" if mix[0]["r_loop"] > 0.8 * base["r_loop"]
+                   else "掉太多，drive_to 应改成【先转正、再直行】两段式。"))
+        log(t, "=" * 78)
+        log(t, self.h.report())
 
 
 # ==================================================================== main

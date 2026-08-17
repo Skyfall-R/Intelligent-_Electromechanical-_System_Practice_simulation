@@ -267,6 +267,14 @@ class CarHAL:
     def wheel_rates(self):
         return dict(self._omega)
 
+    def wheel_torques(self):
+        """每轮输出扭矩（N*m）。实车上是 L298N 电流采样 x kt 反推，不是额外传感器。"""
+        return {w: abs(self.wm[w].getTorqueFeedback() or 0.0) for w in WHEELS}
+
+    def wheel_duty(self):
+        """当前 PWM 占空比。饱和(=1)意味着速度环已经没有权限了，调增益也没用。"""
+        return dict(self._duty)
+
     def body_velocity(self):
         """四轮编码器 -> 车体速度 (vx, vy, wz)。麦轮正解，与 _IK 互为逆。"""
         w = self._omega

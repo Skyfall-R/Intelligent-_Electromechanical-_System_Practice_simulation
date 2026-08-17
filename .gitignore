@@ -11,3 +11,6 @@ __pycache__/
 # Webots 运行时产生的
 *.wbproj
 .webots-*
+
+# 只能 mv 不能删的中转目录（device_bash 无删除权限），不进版本库
+_to_delete/
