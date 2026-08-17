@@ -132,6 +132,14 @@ SCOOP_BOTTOM = ((L(X=121.43), L(Y=2.93)), (L(X=149.64), L(Y=-13.64)),
                 (L(X=181.82), L(Y=-9.19)))
 SCOOP_LOW_H = 0.00362            # 最低点离地 —— ⚠ < TARGET_STEP，见冲突 C4
 SCOOP_ANGLE_CAD = 0.0            # CAD 姿态定义为 0（= 落下位）
+# 【铲板是软&韧的柔性件，不是刚体】——这是你们的设计意图，不是缺陷。
+# 所以铲板不直接固连在舵机轴上：舵机驱动一个小轮毂，铲板本体通过扭簧铰链挂在轮毂上。
+# 这样拨轮叶片扫过铲板时两者互相让位，而不是像刚体那样打架。
+# 刚度取值：铲板自重 + 3 个物块的重力矩约 0.031 N·m，取 0.45 N·m/rad 时静挠 ≈ 4°，
+# 既撑得住料，又能在被叶片顶到时让开。比叶片(0.12)硬，因为它要托着物块。
+SCOOP_SPRING = 0.45
+SCOOP_DAMPING = 0.02
+SCOOP_HUB_R = 0.005
 SCOOP_LIFT = radians(30.0)       # 抬起角（待整局标定）
 SCOOP_RANGE = (radians(-2.0), radians(45.0))
 
@@ -164,18 +172,14 @@ PADDLE_DAMPING = 0.006
 PUSHER_PINION_R = 0.012
 PUSHER_PLATE_T = 0.005                           # 碰撞体加厚（实件 2 mm，ODE 受不了）
 PUSHER_PLATE_Z = (L(Z=67.0), L(Z=173.0))         # 106 mm
-PUSHER_PLATE_Y = (L(Y=12.70), L(Y=62.73))        # h=30.6 ~ 80.6
+PUSHER_PLATE_Y = (L(Y=12.70), L(Y=62.73))        # h=30.6 ~ 80.6，让开 1.82° 的斜舱底
 PUSHER_CAD_FACE_X = L(X=68.39)                   # CAD 姿态下推板前脸
-# 行程由【齿条长度】而不是舱长决定：齿条要始终罩住 X=-26.5 的齿轮，
-# 故前脸最多前进 105.9 mm、后退 92.8 mm（各留 ~10 mm 啮合余量后取整）。
-PUSHER_HOME_X = L(X=-22.0)                       # 可达的最后位置（不是电池仓前脸！）
-# 推板前脸的终点：门槛在 X=121，铲板后尖也在 X=121.4（它就是那道桥）。
-# 推到 128 会【穿过铲板】—— 用户截图里那处穿模就是这么来的。
-# Webots 同一 Robot 内不同 Solid 默认不自碰撞，所以只能靠几何限死。
-PUSHER_END_X = L(X=118.0)                        # 停在门槛前 3 mm
-PUSHER_STROKE = PUSHER_END_X - PUSHER_HOME_X     # 0.150 m
-PUSHER_DEAD_X = (L(X=-89.8), PUSHER_HOME_X)      # ⚠ 推不到的死区 68 mm，见冲突 C5
-PUSHER_TURNS = PUSHER_STROKE / (2 * pi * PUSHER_PINION_R)   # 1.99 圈 —— 单圈舵机模式不够
+# 【齿条先删掉】（你们后面还要调结构，先别让它伸出车外）。
+# 行程按【实际需要】定：从电池仓前脸推到舱口，中间不留死区。
+PUSHER_HOME_X = L(X=-88.0)                       # 贴电池仓前脸(-89.8)，留 1.8 mm
+PUSHER_END_X = L(X=118.0)                        # 停在进舱门槛(121)前 3 mm，不撞铲板后尖
+PUSHER_STROKE = PUSHER_END_X - PUSHER_HOME_X     # 0.206 m，储物仓全覆盖，无死区
+PUSHER_TURNS = PUSHER_STROKE / (2 * pi * PUSHER_PINION_R)   # 仍需多圈，见 A 组说明
 
 # ============================================================ 7. 传感器
 # --- 三个 VL53L1X(TOF400C-4M)，全部 h=112.0 ---

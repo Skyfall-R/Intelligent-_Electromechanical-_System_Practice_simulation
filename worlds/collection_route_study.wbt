@@ -134,24 +134,34 @@ DEF CAR Robot {
           maxTorque 0.367749 minPosition -0.034907 maxPosition 0.785398 }
         PositionSensor { name "scoop sensor" }
       ]
-      endPoint DEF SCOOP Solid { translation 0.1428 -0.00935 0 name "scoop" contactMaterial "scoop"
+      endPoint DEF SCOOP_HUB Solid { translation 0.1428 -0.00935 0 name "scoop hub"
         children [
-          Pose { translation -0.002841 0.005182 0 rotation 0 0 1 1.118951 children [ Shape { appearance PBRAppearance { baseColor 0.30 0.62 0.45 roughness 0.7 metalness 0 } geometry Box { size 0.012505 0.004 0.116 } } ] }
-          Pose { translation 0.005579 0.010103 0 rotation 0 0 1 0.056888 children [ Shape { appearance PBRAppearance { baseColor 0.30 0.62 0.45 roughness 0.7 metalness 0 } geometry Box { size 0.014774 0.004 0.116 } } ] }
-          Pose { translation 0.029653 0.003923 0 rotation 0 0 1 -0.366562 children [ Shape { appearance PBRAppearance { baseColor 0.30 0.62 0.45 roughness 0.7 metalness 0 } geometry Box { size 0.037555 0.004 0.116 } } ] }
-          Pose { translation 0.049152 -0.006784 0 rotation 0 0 1 -1.018502 children [ Shape { appearance PBRAppearance { baseColor 0.30 0.62 0.45 roughness 0.7 metalness 0 } geometry Box { size 0.011265 0.004 0.116 } } ] }
-          Pose { translation 0.007748 -0.00613 0 rotation 0 0 1 -0.531089 children [ Shape { appearance PBRAppearance { baseColor 0.30 0.62 0.45 roughness 0.7 metalness 0 } geometry Box { size 0.032716 0.004 0.116 } } ] }
-          Pose { translation 0.036656 -0.011934 0 rotation 0 0 1 0.137413 children [ Shape { appearance PBRAppearance { baseColor 0.30 0.62 0.45 roughness 0.7 metalness 0 } geometry Box { size 0.032486 0.004 0.116 } } ] }
+          Shape { appearance PBRAppearance { baseColor 0.5 0.5 0.55 } geometry
+            Cylinder { height 0.0232 radius 0.005 subdivision 12 } }
+          # 【铲板是软&韧的柔性件】：舵机驱动这个轮毂，铲板本体通过扭簧铰链挂上去。
+          # 叶片扫过铲板时两者互相让位，这是设计意图，不是干涉缺陷。
+          # 舵机位置传感器读的是【轮毂角】——真实总线舵机回读的也是它自己的轴角，
+          # 铲板实际角度与它差一个挠曲量，这个差正是柔性件的物理含义。
+          HingeJoint {
+            jointParameters HingeJointParameters { axis 0 0 1 anchor 0 0 0
+              springConstant 0.45 dampingConstant 0.02 }
+            endPoint DEF SCOOP Solid { translation 0 0 0 name "scoop" contactMaterial "scoop"
+              children [
+                Shape { appearance PBRAppearance { baseColor 0.30 0.62 0.45 roughness 0.55 metalness 0.15 } geometry Mesh { url [ "../meshes/scoop.stl" ] } }
+              ]
+              boundingObject Group { children [
+                Pose { translation -0.002841 0.005182 0 rotation 0 0 1 1.118951 children [ Box { size 0.012505 0.004 0.116 } ] }
+                Pose { translation 0.005579 0.010103 0 rotation 0 0 1 0.056888 children [ Box { size 0.014774 0.004 0.116 } ] }
+                Pose { translation 0.029653 0.003923 0 rotation 0 0 1 -0.366562 children [ Box { size 0.037555 0.004 0.116 } ] }
+                Pose { translation 0.049152 -0.006784 0 rotation 0 0 1 -1.018502 children [ Box { size 0.011265 0.004 0.116 } ] }
+                Pose { translation 0.007748 -0.00613 0 rotation 0 0 1 -0.531089 children [ Box { size 0.032716 0.004 0.116 } ] }
+                Pose { translation 0.036656 -0.011934 0 rotation 0 0 1 0.137413 children [ Box { size 0.032486 0.004 0.116 } ] }
+              ] }
+              physics Physics { density -1 mass 0.06 }
+            } }
         ]
-        boundingObject Group { children [
-          Pose { translation -0.002841 0.005182 0 rotation 0 0 1 1.118951 children [ Box { size 0.012505 0.004 0.116 } ] }
-          Pose { translation 0.005579 0.010103 0 rotation 0 0 1 0.056888 children [ Box { size 0.014774 0.004 0.116 } ] }
-          Pose { translation 0.029653 0.003923 0 rotation 0 0 1 -0.366562 children [ Box { size 0.037555 0.004 0.116 } ] }
-          Pose { translation 0.049152 -0.006784 0 rotation 0 0 1 -1.018502 children [ Box { size 0.011265 0.004 0.116 } ] }
-          Pose { translation 0.007748 -0.00613 0 rotation 0 0 1 -0.531089 children [ Box { size 0.032716 0.004 0.116 } ] }
-          Pose { translation 0.036656 -0.011934 0 rotation 0 0 1 0.137413 children [ Box { size 0.032486 0.004 0.116 } ] }
-        ] }
-        physics Physics { density -1 mass 0.06 }
+        boundingObject Cylinder { height 0.0232 radius 0.005 subdivision 8 }
+        physics Physics { density -1 mass 0.012 }
       }
     }
 
@@ -185,15 +195,16 @@ DEF CAR Robot {
     }
 
     # ================= 卸料推板（舵机 C + m1z24 齿轮齿条）=================
-    # 行程由【齿条长度】限死：前脸只能在 X_cad -22 ~ +128 之间（140 mm）。
-    # ⚠ 储物仓 X_cad -89.8~126（216 mm），后 68 mm 是推不到的死区。见冲突 C5。
+    # 推板前脸行程 206 mm。
+    # 齿条已按你们要求删掉（后面还要调结构，先别让它伸出车外）。
+    # 行程按实际需要定：电池仓前脸 X_cad -88 -> 舱口 X_cad 118，储物仓全覆盖无死区。
     SliderJoint {
-      jointParameters JointParameters { axis 1 0 0 minStop -0.002 maxStop 0.142 dampingConstant 0.6 }
+      jointParameters JointParameters { axis 1 0 0 minStop -0.002 maxStop 0.208 dampingConstant 0.6 }
       device [
-        LinearMotor { name "pusher motor" maxVelocity 0.118682 maxForce 30.645781 minPosition 0 maxPosition 0.14 }
+        LinearMotor { name "pusher motor" maxVelocity 0.118682 maxForce 30.645781 minPosition 0 maxPosition 0.206 }
         PositionSensor { name "pusher sensor" }
       ]
-      endPoint DEF PUSHER Solid { translation -0.0105 0.025865 0 name "pusher" contactMaterial "pusher"
+      endPoint DEF PUSHER Solid { translation -0.0765 0.025865 0 name "pusher" contactMaterial "pusher"
         children [ Shape { appearance PBRAppearance { baseColor 0.94 0.45 0.10 roughness 0.55 metalness 0.15 } geometry Mesh { url [ "../meshes/pusher.stl" ] } } ]
         boundingObject Box { size 0.005 0.05003 0.106 }
         physics Physics { density -1 mass 0.07 }

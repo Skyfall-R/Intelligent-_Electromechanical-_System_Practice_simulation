@@ -101,6 +101,8 @@ class Referee:
         self.stuck_t = 0.0
         self.last_car = self._car_xz()
         self.log = open(os.path.join(RESULTS, "referee.log"), "w", encoding="utf-8", buffering=1)
+        for ln in getattr(self, "_spawn_tbl", []):
+            self.say(ln)
         self.say("SCENARIO=%s N=%d SEED=%d BUDGET=%.0fs" % (SCENARIO, len(self.blocks), SEED, BUDGET_S))
         self.say("目标区 x[%.3f,%.3f] z[%.3f,%.3f]  台阶 %.0f mm"
                  % (self.zone[0], self.zone[1], self.zone[2], self.zone[3], P.TARGET_STEP * 1000))
@@ -188,8 +190,13 @@ class Referee:
                                          else P.BLOCK_YELLOW[0] / 2)})
         ny = sum(1 for b in self.blocks if b["kind"] == "yellow")
         nl = sum(1 for b in self.blocks if b["lying"])
-        print("[REF    0.00] 发料 %d 个：红方块 %d，黄圆柱 %d（其中横放 %d、竖放 %d）"
-              % (len(self.blocks), len(self.blocks) - ny, ny, nl, ny - nl))
+        self._spawn_tbl = ["发料 %d 个：红方块 %d，黄圆柱 %d（横放 %d / 竖放 %d）"
+                           % (len(self.blocks), len(self.blocks) - ny, ny, nl, ny - nl)]
+        for i, (kind, bx, bz, yaw, lying) in enumerate(specs):
+            self._spawn_tbl.append(
+                "  BLOCK_%-2d %-6s (%+.3f, %+.3f)  yaw %3.0f°  %s"
+                % (i, kind, bx, bz, math.degrees(yaw),
+                   "横放" if lying else ("竖放" if kind == "yellow" else "—")))
 
     # ---------------------------------------------------------------- 判定
     def in_bin(self, b):

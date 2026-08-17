@@ -363,21 +363,42 @@ def build():
       % (f(P.SERVO_STALL_NM), f(P.SCOOP_RANGE[0]), f(P.SCOOP_RANGE[1])))
     A("        PositionSensor { name \"scoop sensor\" }")
     A("      ]")
-    A("      endPoint DEF SCOOP Solid { translation %s %s 0 name \"scoop\" contactMaterial \"scoop\""
+    A("      endPoint DEF SCOOP_HUB Solid { translation %s %s 0 name \"scoop hub\""
       % (f(P.SCOOP_PIVOT[0]), f(P.SCOOP_PIVOT[1])))
     A("        children [")
-    for c, a, s in scoop_shell():
-        A("          " + box_vis(c, a, s, "0.30 0.62 0.45"))
+    A("          Shape { appearance PBRAppearance { baseColor 0.5 0.5 0.55 } geometry")
+    A("            Cylinder { height %s radius %s subdivision 12 } }"
+      % (f(P.SCOOP_W * 0.2), f(P.SCOOP_HUB_R)))
+    A("          # 【铲板是软&韧的柔性件】：舵机驱动这个轮毂，铲板本体通过扭簧铰链挂上去。")
+    A("          # 叶片扫过铲板时两者互相让位，这是设计意图，不是干涉缺陷。")
+    A("          # 舵机位置传感器读的是【轮毂角】——真实总线舵机回读的也是它自己的轴角，")
+    A("          # 铲板实际角度与它差一个挠曲量，这个差正是柔性件的物理含义。")
+    A("          HingeJoint {")
+    A("            jointParameters HingeJointParameters { axis 0 0 1 anchor 0 0 0")
+    A("              springConstant %s dampingConstant %s }"
+      % (f(P.SCOOP_SPRING), f(P.SCOOP_DAMPING)))
+    A("            endPoint DEF SCOOP Solid { translation 0 0 0 name \"scoop\" contactMaterial \"scoop\"")
+    A("              children [")
+    mv = mesh("scoop", "0.30 0.62 0.45")
+    if mv:
+        A("                " + mv)
+    else:
+        for c, a, sz in scoop_shell():
+            A("                " + box_vis(c, a, sz, "0.30 0.62 0.45"))
+    A("              ]")
+    A("              boundingObject Group { children [")
+    for c, a, sz in scoop_shell():
+        A("                " + box_pose(c, a, sz, geom=False))
+    A("              ] }")
+    A("              physics Physics { density -1 mass %s }" % f(P.MASS_SCOOP))
+    A("            } }")
     A("        ]")
-    A("        boundingObject Group { children [")
-    for c, a, s in scoop_shell():
-        A("          " + box_pose(c, a, s, geom=False))
-    A("        ] }")
-    A("        physics Physics { density -1 mass %s }" % f(P.MASS_SCOOP))
+    A("        boundingObject Cylinder { height %s radius %s subdivision 8 }"
+      % (f(P.SCOOP_W * 0.2), f(P.SCOOP_HUB_R)))
+    A("        physics Physics { density -1 mass 0.012 }")
     A("      }")
     A("    }")
     A("")
-    # --- 拨轮 ---
     A("    # ================= 拨轮（舵机 B，STS3032）=================")
     A("    # 铰轴 = CAD 轴#2 (200.58, 63.76)，离地 %.2f mm；叶尖半径 %.1f mm。"
       % ((P.PADDLE_PIVOT[1] - G) * 1000, P.PADDLE_BLADE_R1 * 1000))
@@ -428,10 +449,9 @@ def build():
     A("")
     # --- 推板 ---
     A("    # ================= 卸料推板（舵机 C + m1z24 齿轮齿条）=================")
-    A("    # 行程由【齿条长度】限死：前脸只能在 X_cad -22 ~ +128 之间（%.0f mm）。"
-      % (P.PUSHER_STROKE * 1000))
-    A("    # ⚠ 储物仓 X_cad -89.8~126（216 mm），后 %.0f mm 是推不到的死区。见冲突 C5。"
-      % ((P.PUSHER_DEAD_X[1] - P.PUSHER_DEAD_X[0]) * 1000))
+    A("    # 推板前脸行程 %.0f mm。" % (P.PUSHER_STROKE * 1000))
+    A("    # 齿条已按你们要求删掉（后面还要调结构，先别让它伸出车外）。")
+    A("    # 行程按实际需要定：电池仓前脸 X_cad -88 -> 舱口 X_cad 118，储物仓全覆盖无死区。")
     plate_cx = P.PUSHER_HOME_X - P.PUSHER_PLATE_T / 2
     A("    SliderJoint {")
     A("      jointParameters JointParameters { axis 1 0 0 minStop -0.002 maxStop %s dampingConstant 0.6 }"
@@ -500,7 +520,7 @@ def build():
 
 # ---------------------------------------------------------------- 自检
 def selfcheck():
-    bad, warn = [], []
+    bad, warn, info = [], [], []
 
     def chk(cond, msg, hard=True):
         (bad if hard else warn).append(msg) if not cond else None
@@ -510,24 +530,28 @@ def selfcheck():
     chk(clr > P.TARGET_STEP, "底板离地 %.2f mm <= 目标区台面 4 mm，开不上台面" % (clr * 1000))
     chk(clr - P.TARGET_STEP > 0.002,
         "底板离地仅比台面高 %.2f mm，余量 < 2 mm，上台面必刮" % ((clr - P.TARGET_STEP) * 1000), hard=False)
-    chk(P.SCOOP_LOW_H > P.TARGET_STEP,
-        "铲板落下位最低点 %.2f mm <= 台面 4 mm，卸料时会被台面顶住" % (P.SCOOP_LOW_H * 1000), hard=False)
+    if P.SCOOP_LOW_H <= P.TARGET_STEP:
+        info.append("铲板落下位最低点 %.2f mm 低于台面 4 mm，靠柔性挠曲 + 卸料前抬起（设计如此）"
+                    % (P.SCOOP_LOW_H * 1000))
     # C-B 拨轮扫掠圆
     low = (P.PADDLE_PIVOT[1] - P.PADDLE_BLADE_R1) - G
-    chk(low > 0, "拨轮扫掠圆最低点 %.2f mm 低于地面（叶尖会铲地）" % (low * 1000), hard=False)
+    if low <= 0:
+        info.append("叶尖扫掠最低点 %.2f mm 在地面以下，靠柔性挠曲让位（设计如此）" % (low * 1000))
     # C-C 拨轮 vs 舱顶前缘 / 铲板
     ax_, ay = P.PADDLE_PIVOT
+    # 【叶片与铲板都是软&韧的柔性件】——扫掠圆切入结构是设计意图（互相让位），
+    # 不是干涉缺陷。所以这里只报【挠曲量】，不判风险。挠曲量太大才是问题。
     for nm, pt in (("舱顶前缘", P.BIN_ROOF_FRONT),
                    ("铲板前刃", (P.L(X=182.61), P.L(Y=-8.03))),
                    ("铲板驼峰", (P.L(X=141.64), P.L(Y=15.02)))):
         d = math.hypot(pt[0] - ax_, pt[1] - ay)
-        chk(d > P.PADDLE_BLADE_R1,
-            "拨轮叶片(R=%.1f)扫过%s(距轴 %.1f mm)，相差 %.1f mm —— 刚性叶片会打架"
-            % (P.PADDLE_BLADE_R1 * 1000, nm, d * 1000, (P.PADDLE_BLADE_R1 - d) * 1000), hard=False)
+        if d < P.PADDLE_BLADE_R1:
+            info.append("叶片扫过%s时需挠曲 %.1f mm（柔性件，设计如此）"
+                        % (nm, (P.PADDLE_BLADE_R1 - d) * 1000))
     # C-D 推板
-    chk(P.PUSHER_DEAD_X[1] - P.PUSHER_DEAD_X[0] <= 0.001,
-        "储物仓后 %.0f mm 是推板够不到的死区（舱底还朝这个方向倾 1.82°）"
-        % ((P.PUSHER_DEAD_X[1] - P.PUSHER_DEAD_X[0]) * 1000), hard=False)
+    chk(P.PUSHER_HOME_X <= P.BATT_X[1] + 0.004,
+        "推板起点 %.1f 没贴到电池仓前脸 %.1f，中间会留死区"
+        % (P.PUSHER_HOME_X * 1000, P.BATT_X[1] * 1000), hard=False)
     chk(P.PUSHER_TURNS <= 1.0,
         "推板要转 %.2f 圈，STS3032 舵机模式只有 1 圈 —— 必须走电机模式 + 多圈计数"
         % P.PUSHER_TURNS, hard=False)
@@ -562,7 +586,9 @@ def selfcheck():
     print("--- 进舱门槛离地 %.1f mm；舱内 %.0f(宽) x %.0f(高) mm ---"
           % (sill * 1000, (P.BIN_IN_Z[1] - P.BIN_IN_Z[0]) * 1000,
              (P.BIN_ROOF_REAR[1] - P.BIN_FLOOR_REAR[1]) * 1000))
-    A_GROUP = ("铲板落下位最低点", "推板要转", "储物仓后")     # 仿真已绕过
+    for m in info:
+        print("[设计意图·已按柔性件建模] " + m)
+    A_GROUP = ("推板要转",)                                   # 仿真已绕过
     a = [m for m in warn if any(k in m for k in A_GROUP)]
     b_ = [m for m in warn if m not in a]
     if b_:
