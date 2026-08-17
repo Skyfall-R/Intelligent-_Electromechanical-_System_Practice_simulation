@@ -131,7 +131,8 @@ class Intake:
 
         # ---------- ① 铲板放下 + 拨轮抬到 0° ----------
         if self.st == "ready":
-            lift = self.LIFTS[min(self.tries, len(self.LIFTS) - 1)]
+            # ① 拨轮往前转到 0° 的同时，铲板【往下放一点】，放到位后就不动了
+            lift = P.SCOOP_DOWN + self.LIFTS[min(self.tries, len(self.LIFTS) - 1)]
             h.servo("scoop", lift, speed=P.SCOOP_W_MAX)
             at_paddle = self._move_paddle(P.PADDLE_OPEN, dt)
             at_scoop = abs(h.servo_pos("scoop") - lift) < math.radians(3)
@@ -148,11 +149,10 @@ class Intake:
             # 【铲板与拨轮配合】叶片过 -90° 之后，物块已经被拨上铲板，
             # 这时铲板按扫掠进度线性抬起，把物块顺着斜面往舱里送深一点。
             # 抬到 SCOOP_ASSIST（比卸货用的 SCOOP_LIFT 小），不用抬满。
+            # ② 铲板保持在下放位【不动】；等叶片扫到 -90° 才向上抬一下
             ang = self.h.servo_pos("paddle")
-            if ang < math.radians(-90):
-                k = min(1.0, (math.radians(-90) - ang) / math.radians(90))
-                self.assist = P.SCOOP_ASSIST * k
-                h.servo("scoop", self.assist, speed=P.SCOOP_W_MAX)
+            h.servo("scoop", P.SCOOP_ASSIST if ang < math.radians(-90) else P.SCOOP_DOWN,
+                    speed=P.SCOOP_W_MAX)
             if self._move_paddle(P.PADDLE_SWEEP_IN, dt) or t - self.t0 > 8.0:
                 self.log(t, "半圈扫入完成（叶尖已越过门槛 2.9 mm）")
                 self.st, self.t0 = "open", t
