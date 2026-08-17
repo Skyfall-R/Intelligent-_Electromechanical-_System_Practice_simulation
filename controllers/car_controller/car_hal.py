@@ -95,7 +95,14 @@ class CarHAL:
         self.sv, self.svs = {}, {}
         for name, dev in (("scoop", "scoop"), ("paddle", "paddle"), ("pusher", "pusher")):
             m = robot.getDevice("%s motor" % dev)
-            m.enableTorqueFeedback(CONTROL_MS) if hasattr(m, "enableTorqueFeedback") else None
+            # 旋转舵机用扭矩反馈，推板是直线电机要用力反馈 —— 不是同一个方法
+            try:
+                if name == "pusher":
+                    m.enableForceFeedback(CONTROL_MS)
+                else:
+                    m.enableTorqueFeedback(CONTROL_MS)
+            except Exception:
+                pass
             self.sv[name] = m
             s = robot.getDevice("%s sensor" % dev)
             s.enable(CONTROL_MS)
@@ -239,6 +246,20 @@ class CarHAL:
 
     def servo_pos(self, name):
         return self.svs[name].getValue()
+
+    def servo_load(self, name):
+        """舵机当前负载（N·m；推板是 N）。进料闭环全靠它判"碰到没碰到、卡没卡"。"""
+        try:
+            v = (self.sv[name].getForceFeedback() if name == "pusher"
+                 else self.sv[name].getTorqueFeedback())
+            return abs(v) if v == v else 0.0          # NaN 保护
+        except Exception:
+            return 0.0
+
+    def servo_duty(self, name):
+        """负载占额定的比例。>1 就是真车上会烧的工况。"""
+        rated = P.PUSHER_F_RATED if name == "pusher" else P.SERVO_RATED_NM
+        return self.servo_load(name) / rated
 
     # ------------------------------------------------------------ 传感器
     def tof(self, which):
