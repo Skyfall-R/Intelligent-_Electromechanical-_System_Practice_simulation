@@ -9,12 +9,13 @@
 param(
     [string]$Mode     = "rig",       # rig | drivecal
     [string]$Scenario = "rig",       # rig（车头前定点摆料）| random
-    [int]$Blocks      = 4,
-    [int]$Cycles      = 4,
+    [int]$Blocks      = 10,
+    [int]$Cycles      = 10,
     [int]$Seed        = 1,
-    [double]$BudgetS  = 240,
+    [double]$BudgetS  = 600,      # 技术挑战赛就是 10 min，不许更短
     [string]$Tag      = "",
-    [int]$TimeoutSec  = 600,         # 墙钟看门狗；裁判内部还有一层仿真时间闸口
+    [int]$TimeoutSec  = 3600,        # 墙钟看门狗，【只防进程挂死】，不是收局手段。
+                                 # 仿真 600 s 在慢机器上可能跑十几分钟墙钟，别拿它当闸口。
     [switch]$Headless
 )
 

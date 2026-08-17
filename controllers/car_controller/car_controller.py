@@ -32,7 +32,7 @@ import car_params as P                                     # noqa: E402
 from car_hal import CarHAL, CONTROL_MS                     # noqa: E402
 
 MODE = os.environ.get("MODE", "rig")
-N_CYCLES = int(os.environ.get("N_CYCLES", "4"))
+N_CYCLES = int(os.environ.get("N_CYCLES", os.environ.get("N_BLOCKS", "10")))
 
 
 HEARTBEAT_S = 1.0

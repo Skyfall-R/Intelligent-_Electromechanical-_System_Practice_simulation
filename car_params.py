@@ -181,32 +181,48 @@ TOF = {
     "tof_rear":       dict(pos=(L(X=-153.45), TOF_H, L(Z=119.75)), yaw=pi),
 }
 TOF_BASELINE = L(X=86.25) - L(X=-128.75)         # 0.215 m —— 侧向双点定航向的基线
-TOF_RANGE = 4.00                 # VL53L1X 4 m（ST 官方）
+TOF_RANGE = 4.00                 # ST 官方：Up to 400 cm
+TOF_FOV_FULL = radians(27.0)     # ST 官方：27° typical full FoV（ROI 可编程缩小）
+TOF_MAX_HZ = 50.0                # ST 官方：up to 50 Hz
 TOF_MIN = 0.040
 TOF_FOV = radians(15.5)          # 缩 ROI 后的窄视场（默认全视场 27°）
 TOF_RAYS = 9
 TOF_NOISE = 0.010                # 相对噪声，1%（ST 未给统一精度指标，取工程常用值）
 TOF_RATE_HZ = 50.0
 
-# --- JY901S（MPU9250 内核），按六轴用：只出角速度与加速度，磁力计不用 ---
+# --- JY901S（维特智能，MPU9250 内核）。参数全部来自《实验材料说明.pdf》第 19~20 页 ---
+# 按【六轴】用：只取角速度与加速度，磁力计不用（车上四个直流电机 + 两块 L298N）。
+# 材料说明原文：九轴算法航向 1°（不受磁场干扰情况下）；六轴算法静态 0.5°，
+# "动态存在积分累计误差" —— 这正是为什么绝对航向必须由侧向双 ToF 给。
 IMU_POS = (L(X=-21.3), L(Y=82.55), L(Z=116.3))
-IMU_RATE_HZ = 200.0
-GYRO_BIAS_DPS = 0.5              # 上电未标定时的典型零偏
-GYRO_BIAS_WALK_DPS_S = 0.002     # 零偏随机游走
-GYRO_NOISE_DPS = 0.05            # 角速度白噪声 1σ
-ACC_NOISE_MS2 = 0.03
+IMU_RATE_HZ = 200.0              # pdf：输出速率 最大 200 Hz
+IMU_WARMUP_S = 1.0               # pdf：启动时间 1000 ms —— 上电 1 s 内的数不能信
+GYRO_RANGE_DPS = 2000.0
+GYRO_LSB_DPS = 0.061             # pdf：±2000°/s 时分辨率 0.061 (°/s)/LSB —— 要量化
+GYRO_NOISE_DPS = 0.07            # pdf：RMS 噪声 0.028~0.07 (°/s)-rms @BW100Hz，取上界
+GYRO_BIAS_DPS = 1.0              # pdf：静止零漂 ±0.5~1 °/s，取上界
+GYRO_BIAS_WALK_DPS_S = 0.002     # 温漂 ±0.005~0.015 (°/s)/°C 折算，估计值
+ACC_RANGE_G = 16.0
+ACC_LSB_G = 0.0005               # pdf：±16g 时 0.0005 g/LSB
+ACC_NOISE_MS2 = 0.0098           # pdf：0.75~1 mg-rms，取 1 mg
+ACC_BIAS_MS2 = 0.392             # pdf：静止零漂 ±20~40 mg，取 40 mg —— 不标定就是这么大
 
-# --- OpenMV Cam H7 Plus（OV5640 + 2.8 mm F2.0）---
-# 位置取 CAD 里"openmv视场范围"参考体的锥顶；俯角由锥轴反算 = 38.40°
+# --- OpenMV Cam H7 Plus（OV5640 + 2.8 mm F2.0）。pdf 第 5~6 页 ---
+# 原文："在 QVGA (320X240) 及以下的分辨率时，大多数简单的算法可以运行 30FPS"
+# 镜头：焦距 2.8 mm、光圈 F2.0、尺寸 1/3"、HFOV 70.8° VFOV 55.6°、M12*0.5、
+#       红外滤光片 650 nm 可拆卸。
+# 位姿取 CAD 里 openmv视场范围 参考体的锥顶；俯角由锥轴反算 = 38.40°。
 CAM_POS = (L(X=166.905), L(Y=193.85), L(Z=120.0))
-CAM_H = 0.21175                  # 光心离地
-CAM_PITCH = radians(38.40)       # 向下为正
-CAM_HFOV = radians(70.8)         # 选材清单：HFOV 70.8° / VFOV 55.6°（与 CAD 锥 71.4/56.1 相符）
-CAM_W, CAM_H_PX = 320, 240       # QVGA；VGA 帧率待实测，做成可调
+CAM_H = 0.21175
+CAM_PITCH = radians(38.40)
+CAM_HFOV = radians(70.8)
+CAM_VFOV = radians(55.6)
+CAM_W, CAM_H_PX = 320, 240       # QVGA
+CAM_FPS = 30.0                   # pdf 明写 30 FPS @QVGA
+CAM_PERIOD_MS = 32               # 30 FPS=33.3 ms，取 basicTimeStep(4) 的整数倍 -> 31.25 FPS
 CAM_NOISE = 0.02
-# 由上面几个量推出的两个关键数（build_world 会自检）：
-CAM_GROUND_NEAR = 0.2735         # 视场近端（局部 x），在车头 0.2847 之内 -> 无盲区
-CAM_GROUND_FAR = 1.339           # 视场远端（局部 x）
+CAM_GROUND_NEAR = 0.2735
+CAM_GROUND_FAR = 1.339
 
 # --- 编码器（随电机）---
 ENC_PPR_MOTOR = 11               # 霍尔 11 PPR（电机轴）
@@ -271,3 +287,19 @@ MU_SCOOP_BLOCK = 0.15            # 铲板工作面贴 PTFE/亚克力（实机几
 MU_BLADE_BLOCK = 1.10
 MU_BIN_BLOCK = 0.30
 MU_WALL_BLOCK = 0.35
+
+
+# ============================================================ 11. 供电（pdf 第 36~38 页）
+# 12V 电池：Delipow 18650x6，6000 mAh，**持续 ≤6 A、瞬时 <12 A**，55x66x36 mm
+# （与 CAD 里 电源 56.6x38.5x66 对得上）。
+BATT_CAP_AH = 6.0
+BATT_I_CONT_A = 6.0
+BATT_I_PEAK_A = 12.0
+# 龙邱多电源 V3.1：输入 DC6~25V，输出 3.3V / 5V / 1.25V~Vin，
+# **每一路各带 2 A 自恢复保险丝**。pdf 原文说 ADJ 那一路"可为舵机供电"。
+RAIL_FUSE_A = 2.0
+# L298N（pdf 第 33 页）：逻辑 5V，驱动 5~35V，**单桥 2 A(MAX)**，最大功率 25 W。
+L298N_BRIDGE_A = 2.0
+# ⇒ 硬约束：三个 STS3032 同时堵转 3.6 A > 舵机轨 2 A 保险丝；
+#   四个电机同时堵转 4.8 A，一块 L298N 上两个同时堵转 2.4 A > 单桥 2 A。
+#   状态机必须保证【三个舵机不同时动作】、且不要让四轮同时堵转。

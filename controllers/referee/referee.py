@@ -28,9 +28,12 @@ import car_params as P                                     # noqa: E402
 
 STEP_MS = 12
 SCENARIO = os.environ.get("SCENARIO", "rig")
-N_BLOCKS = int(os.environ.get("N_BLOCKS", "6"))
+N_BLOCKS = int(os.environ.get("N_BLOCKS", "10"))
 SEED = int(os.environ.get("SEED", "1"))
-BUDGET_S = float(os.environ.get("BUDGET_S", "240"))
+# 技术挑战赛就是 10 min。**低于 600 s 的自动收局一律不允许** —— 除非物件真坏了。
+# 上一轮我把它压到 240 s 又加了"车报完工就收局"，那是把能成的一局提前判死，
+# 交接文档里明写过这个坑，我又犯了一次。现在写死 600 s 下限。
+BUDGET_S = max(600.0, float(os.environ.get("BUDGET_S", "600")))
 RESULTS = os.path.join(os.path.dirname(os.path.dirname(
     os.path.dirname(os.path.abspath(__file__)))), "results")
 
@@ -47,23 +50,35 @@ class Rand:
         return a + (b - a) * self.u()
 
 
-def block_proto(idx, kind, x, z):
-    """kind: 'red' 25 mm 立方（3 分）| 'yellow' Ø30x30 圆柱（2 分）。各 10 g。"""
+def block_proto(idx, kind, x, z, yaw=0.0, lying=False):
+    """kind: 'red' 25 mm 立方（3 分）| 'yellow' Ø30x30 圆柱（2 分）。各 10 g。
+
+    圆柱【横放与竖放都要有】—— 两种姿态对机构完全不是一回事：
+      竖放：接触是一个圆面，前刃一推就滑上斜面；
+      横放：接触是一条母线，会顺着轴线滚，可能沿铲板横着跑掉。
+    Webots 的 Cylinder 固有轴是 Y。竖放就用原姿态；横放绕 Z 转 90° 再绕 Y 转 yaw。
+    """
     if kind == "red":
-        s = P.BLOCK_RED
-        geo = "Box { size %f %f %f }" % (s, s, s)
-        y = s / 2
+        a = P.BLOCK_RED
+        geo = "Box { size %f %f %f }" % (a, a, a)
+        y, rot = a / 2, "0 1 0 %f" % yaw
         col = "0.85 0.13 0.13"
     else:
-        r, h = P.BLOCK_YELLOW[0] / 2, P.BLOCK_YELLOW[1]
-        geo = "Cylinder { height %f radius %f subdivision 20 }" % (h, r)
-        y = h / 2
+        r, hh = P.BLOCK_YELLOW[0] / 2, P.BLOCK_YELLOW[1]
+        geo = "Cylinder { height %f radius %f subdivision 20 }" % (hh, r)
+        if lying:
+            y = r                                  # 躺下时轴心离地 = 半径
+            rot = "%f %f %f %f" % (math.sin(yaw / 2) * 0, 0, 1, math.pi / 2)
+            rot = "0 0 1 1.5707963"                # 先放倒
+        else:
+            y, rot = hh / 2, "0 1 0 %f" % yaw
         col = "0.95 0.78 0.10"
-    return ("DEF BLOCK_%d Solid { translation %f %f %f name \"block_%d\" "
+    node = ("DEF BLOCK_%d Solid { translation %f %f %f rotation %s name \"block_%d\" "
             "contactMaterial \"block\" children [ Shape { appearance PBRAppearance "
             "{ baseColor %s roughness 0.6 metalness 0 } geometry %s } ] "
             "boundingObject %s physics Physics { density -1 mass %f } }"
-            % (idx, x, y, z, idx, col, geo, geo, P.BLOCK_MASS))
+            % (idx, x, y, z, rot, idx, col, geo, geo, P.BLOCK_MASS))
+    return node
 
 
 class Referee:
@@ -114,33 +129,51 @@ class Referee:
 
     # ---------------------------------------------------------------- 发料
     def spawn(self):
+        """10 个物块。黄圆柱【横放与竖放各占一半】—— 两种姿态对进料机构完全不是
+        一回事：竖放是圆面接触、一推就滑上斜面；横放是母线接触、会顺着轴线滚，
+        很可能沿着铲板横着跑掉。只测竖放等于没测。"""
         cx, cz = self._car_xz()
         specs = []
+        n_y = 0
+        for i in range(N_BLOCKS):
+            kind = "red" if i % 2 == 0 else "yellow"
+            lying = False
+            if kind == "yellow":
+                lying = (n_y % 2 == 1)          # 黄柱交替：竖、横、竖、横…
+                n_y += 1
+            specs.append([kind, 0.0, 0.0, self.rng.uni(0, 2 * math.pi), lying])
         if SCENARIO == "rig":
-            # 机构工装：在车头正前方一条线上摆料，隔离感知与导航，
-            # 只考机构本身。位置由车的起始位姿推出。
+            # 机构工装：车头正前方一条线，隔离感知与导航，只考机构本身
             x, z, yaw = self._car_frame()
-            for i, kind in enumerate(["red", "yellow", "red", "yellow"][:N_BLOCKS] or ["red"]):
+            for i, sp in enumerate(specs):
                 d = 0.36 + 0.16 * i
-                specs.append((kind, x + d * math.cos(yaw), z - d * math.sin(yaw)))
+                sp[1], sp[2] = x + d * math.cos(yaw), z - d * math.sin(yaw)
         else:
-            margin = 0.10                       # 任务书：随机投放，不贴墙
-            for i in range(N_BLOCKS):
-                for _ in range(200):
+            margin = 0.10                        # 任务书：随机投放，不贴墙
+            for sp in specs:
+                for _ in range(400):
                     bx = self.rng.uni(-P.ARENA_X / 2 + margin, P.ARENA_X / 2 - margin)
                     bz = self.rng.uni(-P.ARENA_Z / 2 + margin, P.ARENA_Z / 2 - margin)
-                    if math.hypot(bx - cx, bz - cz) < 0.35:
+                    if math.hypot(bx - cx, bz - cz) < 0.40:
                         continue
-                    if all(math.hypot(bx - s[1], bz - s[2]) > 0.09 for s in specs):
+                    if self.zone[0] - 0.05 < bx < self.zone[1] + 0.05 and \
+                       self.zone[2] - 0.05 < bz < self.zone[3] + 0.05:
+                        continue                 # 别一开局就摆在目标区里
+                    if all(math.hypot(bx - q[1], bz - q[2]) > 0.09 for q in specs if q[1] or q[2]):
                         break
-                specs.append(("red" if i % 2 == 0 else "yellow", bx, bz))
-        for i, (kind, bx, bz) in enumerate(specs):
-            self.root.importMFNodeFromString(-1, block_proto(i, kind, bx, bz))
-        for i in range(len(specs)):
+                sp[1], sp[2] = bx, bz
+        for i, (kind, bx, bz, yaw, lying) in enumerate(specs):
+            self.root.importMFNodeFromString(-1, block_proto(i, kind, bx, bz, yaw, lying))
+        for i, (kind, bx, bz, yaw, lying) in enumerate(specs):
             n = self.sv.getFromDef("BLOCK_%d" % i)
-            self.blocks.append({"node": n, "kind": specs[i][0], "in_bin": False,
-                                "delivered": False, "half": (P.BLOCK_RED / 2 if specs[i][0] == "red"
-                                                             else P.BLOCK_YELLOW[0] / 2)})
+            self.blocks.append({"node": n, "kind": kind, "lying": lying, "in_bin": False,
+                                "delivered": False,
+                                "half": (P.BLOCK_RED / 2 if kind == "red"
+                                         else P.BLOCK_YELLOW[0] / 2)})
+        ny = sum(1 for b in self.blocks if b["kind"] == "yellow")
+        nl = sum(1 for b in self.blocks if b["lying"])
+        print("[REF    0.00] 发料 %d 个：红方块 %d，黄圆柱 %d（其中横放 %d、竖放 %d）"
+              % (len(self.blocks), len(self.blocks) - ny, ny, nl, ny - nl))
 
     # ---------------------------------------------------------------- 判定
     def in_bin(self, b):
@@ -187,15 +220,8 @@ class Referee:
                     fp.write("t=%.1f in_bin=%d delivered=%d stuck=%.1f\n"
                              % (self.t, sum(b["in_bin"] for b in self.blocks),
                                 sum(b["delivered"] for b in self.blocks), self.stuck_t))
-            # 车报完工就收局。这是【裁判读车】，方向单向，不构成对算法的输入。
-            if self.t > 5.0 and int(self.t * 100) % 50 == 0:
-                try:
-                    with open(os.path.join(RESULTS, "car_status.txt"), encoding="utf-8") as fp:
-                        if "state=done" in fp.read():
-                            self.finish("车报告动作序列完成")
-                            return
-                except Exception:
-                    pass
+            # 【不再因为"车报完工"提前收局】。整局一律跑满 600 s：
+            # 车跑完了就怠速，日志里看得到 state=done，不需要靠提前收局来省时间。
             if self.t >= BUDGET_S:
                 self.finish("时间闸口 %.0f s 到" % BUDGET_S)
                 return

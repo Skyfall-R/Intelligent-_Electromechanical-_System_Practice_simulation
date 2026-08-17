@@ -34,7 +34,7 @@ import car_params as P                                    # noqa: E402
 CONTROL_MS = 12                     # 控制周期（basicTimeStep 4 的整数倍）
 TOF_MS = 24                         # 50 Hz -> 取 24 ms（2 个控制周期）
 IMU_MS = 12
-CAM_MS = int(os.environ.get("CAM_MS", "48"))              # ≈21 fps，OpenMV QVGA 实测量级
+CAM_MS = int(os.environ.get("CAM_MS", str(P.CAM_PERIOD_MS)))   # QVGA 30 FPS（材料说明原文）
 
 WHEELS = ("front left", "front right", "rear left", "rear right")
 # 麦轮逆解。X 型排布，辊子角 45°。轮心在 (±a, ±b)，a=轴距/2、b=轮距/2。
@@ -111,8 +111,10 @@ class CarHAL:
         self.cam.enable(CAM_MS)
         self._cam_next = 0.0
 
-        # 陀螺零偏：上电即存在，且随时间游走。算法必须自己做静止标定。
+        # 陀螺零偏：上电即存在（材料说明：静止零漂 ±0.5~1 °/s），且随时间游走。
+        # 算法必须自己做静止标定 —— 而且要等过 IMU_WARMUP_S，材料说明给的启动时间是 1000 ms。
         self._gbias = math.radians(P.GYRO_BIAS_DPS) * (2 * self.rng.u() - 1)
+        self._abias = tuple(P.ACC_BIAS_MS2 * (2 * self.rng.u() - 1) for _ in range(3))
 
         # ---- 额定监视 ----
         self.mon = {"wheel": _Monitor(P.MOTOR_RATED_NM, P.MOTOR_STALL_NM,
@@ -197,14 +199,22 @@ class CarHAL:
             return None
         return v
 
+    def imu_ready(self):
+        """材料说明：JY901S 启动时间 1000 ms。这之前读到的数不能用。"""
+        return self.t >= P.IMU_WARMUP_S
+
     def gyro_yaw_rate(self):
-        """rad/s。+ = 左转（绕 +Y）。含零偏与白噪声 —— 算法必须自己标定零偏。"""
-        return self.gyro.getValues()[1] + self._gbias + \
-            math.radians(P.GYRO_NOISE_DPS) * self.rng.n()
+        """rad/s。+ = 左转（绕 +Y）。含零偏、白噪声，并按 0.061 (°/s)/LSB 量化。"""
+        v = self.gyro.getValues()[1] + self._gbias + math.radians(P.GYRO_NOISE_DPS) * self.rng.n()
+        q = math.radians(P.GYRO_LSB_DPS)
+        return round(v / q) * q
 
     def accel_xyz(self):
+        """m/s²。含零偏（材料说明 ±20~40 mg）与量化（0.0005 g/LSB）。"""
         a = self.accel.getValues()
-        return tuple(a[i] + P.ACC_NOISE_MS2 * self.rng.n() for i in range(3))
+        q = P.ACC_LSB_G * 9.80665
+        return tuple(round((a[i] + self._abias[i] + P.ACC_NOISE_MS2 * self.rng.n()) / q) * q
+                     for i in range(3))
 
     def camera_frame(self):
         """(width, height, bgra_bytes)；本步没有新帧则 None。"""
