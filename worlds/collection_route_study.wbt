@@ -118,6 +118,9 @@ DEF CAR Robot {
       fieldOfView 1.235693 width 320 height 240 near 0.03 far 4.0 noise 0.02
       children [ Shape { appearance PBRAppearance { baseColor 0.05 0.05 0.06 }
         geometry Box { size 0.010 0.035 0.035 } } ] }
+    # 左上角 HUD：把三路 ToF / 陀螺 / 编码器 / 额定占用画出来。
+    # 这是【车自己画自己的读数】，不是上帝视角 —— 画的就是控制器手里那份数。
+    Display { name "hud" width 330 height 200 }
 
     # 车体外形 = CAD 实体网格（碰撞体在下面的 boundingObject 里，仍是凸体）
     Shape { appearance PBRAppearance { baseColor 0.70 0.74 0.78 roughness 0.55 metalness 0.15 } geometry Mesh { url [ "../meshes/chassis.stl" ] } }
@@ -182,12 +185,12 @@ DEF CAR Robot {
     }
 
     # ================= 卸料推板（舵机 C + m1z24 齿轮齿条）=================
-    # 行程由【齿条长度】限死：前脸只能在 X_cad -22 ~ +128 之间（150 mm）。
+    # 行程由【齿条长度】限死：前脸只能在 X_cad -22 ~ +128 之间（140 mm）。
     # ⚠ 储物仓 X_cad -89.8~126（216 mm），后 68 mm 是推不到的死区。见冲突 C5。
     SliderJoint {
-      jointParameters JointParameters { axis 1 0 0 minStop -0.002 maxStop 0.152 dampingConstant 0.6 }
+      jointParameters JointParameters { axis 1 0 0 minStop -0.002 maxStop 0.142 dampingConstant 0.6 }
       device [
-        LinearMotor { name "pusher motor" maxVelocity 0.116355 maxForce 30.645781 minPosition 0 maxPosition 0.15 }
+        LinearMotor { name "pusher motor" maxVelocity 0.116355 maxForce 30.645781 minPosition 0 maxPosition 0.14 }
         PositionSensor { name "pusher sensor" }
       ]
       endPoint DEF PUSHER Solid { translation -0.0105 0.025865 0 name "pusher" contactMaterial "pusher"

@@ -31,7 +31,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(HERE)))
 import car_params as P                                     # noqa: E402
 from car_hal import CarHAL, CONTROL_MS                     # noqa: E402
 
-MODE = os.environ.get("MODE", "rig")
+MODE = os.environ.get("MODE", "patrol")
 N_CYCLES = int(os.environ.get("N_CYCLES", os.environ.get("N_BLOCKS", "10")))
 
 
@@ -131,6 +131,9 @@ class Rig:
                 self.last_x, self.last_move_t = self.x0, t
                 self.target = self.CREEP_FIRST if self.cycle == 0 else self.CREEP_NEXT
                 log(t, "循环 %d：前爬 %.0f mm" % (self.cycle + 1, self.target * 1000))
+            if h.stall_seconds() > 0.8:
+                log(t, "⚠ 连续 %.2f s 超额定扭矩，停止前爬（真车会烧电机）" % h.stall_seconds())
+                h.brake(); self.go("sweep"); return True
             d = self.odo() - self.x0
             # 偏航用陀螺闭环（麦轮打滑时编码器是结构性失明的，只有陀螺可信）
             wz = -1.2 * (h.gyro_yaw_rate() - self.gbias)
@@ -212,6 +215,114 @@ class Rig:
         return True
 
 
+# ==================================================================== 巡场
+class Patrol:
+    """只用【三路 ToF + 陀螺 + 编码器】把车开起来，全程没有真值。
+
+    这不是完整算法，是把底盘和传感器链路一次跑通：
+      · 侧向双 ToF 同侧、前后错开 215 mm -> 两读数之差 / 215 = 车相对左墙的偏角，
+        这就是绝对航向，用来压住陀螺积分漂移（选材清单第四节的原设计）。
+      · 后向 ToF 给纵向位置。
+      · 车上【没有前向传感器】（HC-SR04 是备用件、终稿 CAD 里没有），
+        所以"前面还有多远"只能靠 场地长 - 后向读数 - 车头长 推出来，
+        误差直接吃场地尺寸误差。这是构型的固有限制，写在这里免得以后当 bug 查。
+    """
+    V = 0.25
+    TURN_W = 1.0
+    MARGIN = 0.30                      # 车头离前墙这么近就掉头
+
+    def __init__(self, hal):
+        self.h = hal
+        self.st = "calib"
+        self.t0 = 0.0
+        self.gbias = 0.0
+        self._gs, self._gn = 0.0, 0
+        self.yaw = 0.0
+        self.turns = 0
+        self.entered = False
+        self.front_len = P.PADDLE_PIVOT[0] + P.PADDLE_BLADE_R1
+
+    def wall_heading(self):
+        """侧向双 ToF 同测左墙 -> 相对墙面的偏角(rad)。任一路超量程返回 None。"""
+        a, b = self.h.tof("left_front"), self.h.tof("left_rear")
+        if a is None or b is None:
+            return None
+        return math.atan2(a - b, P.TOF_BASELINE)
+
+    def go(self, st):
+        self.st = st
+        self.t0 = self.h.t
+        self.entered = False
+
+    def run(self):
+        h, t = self.h, self.h.t
+        self.yaw += (h.gyro_yaw_rate() - self.gbias) * h.dt
+
+        if self.st == "calib":
+            h.brake()
+            if not self.entered:
+                self.entered = True
+                log(t, "静止标定陀螺零偏（材料说明：JY901S 启动 1000 ms，先等过预热）")
+            if h.imu_ready():
+                self._gs += h.gyro_yaw_rate()
+                self._gn += 1
+            if t - self.t0 > 3.0:
+                self.gbias = self._gs / max(1, self._gn)
+                self.yaw = 0.0
+                tofs = [h.tof(k) for k in ("left_front", "left_rear", "rear")]
+                wh = self.wall_heading()
+                log(t, "零偏 %.4f deg/s | ToF 左前=%s 左后=%s 后=%s | 墙面偏角=%s"
+                    % (math.degrees(self.gbias),
+                       *["%.0f mm" % (v * 1000) if v is not None else "超量程" for v in tofs],
+                       "无" if wh is None else "%.1f deg" % math.degrees(wh)))
+                self.go("run")
+
+        elif self.st == "run":
+            if not self.entered:
+                self.entered = True
+                self.yaw = 0.0
+                log(t, "巡场第 %d 段：直行 %.2f m/s，陀螺压航向" % (self.turns + 1, self.V))
+            if h.stall_seconds() > 0.8:
+                log(t, "⚠ 连续 %.2f s 超额定扭矩，主动松手并掉头（真车会烧电机）"
+                    % h.stall_seconds())
+                h.brake()
+                self.go("turn")
+                return True
+            h.drive(self.V, 0.0, max(-1.0, min(1.0, -2.0 * self.yaw)))
+            rear = h.tof("rear")
+            if rear is not None and (P.ARENA_X - rear - self.front_len) < self.MARGIN:
+                log(t, "后向 ToF %.0f mm -> 估计车头离前墙 %.0f mm，掉头"
+                    % (rear * 1000, (P.ARENA_X - rear - self.front_len) * 1000))
+                h.brake()
+                self.go("turn")
+            elif t - self.t0 > 20.0:
+                log(t, "本段跑满 20 s，掉头")
+                h.brake()
+                self.go("turn")
+
+        elif self.st == "turn":
+            if not self.entered:
+                self.entered = True
+                self.yaw = 0.0
+                log(t, "原地左转 90 度（陀螺积分定角；麦轮平移与旋转不同时发）")
+            h.drive(0.0, 0.0, self.TURN_W)
+            if self.yaw > math.pi / 2 or t - self.t0 > 8.0:
+                h.brake()
+                self.turns += 1
+                self.go("run" if self.turns < 12 else "done")
+
+        elif self.st == "done":
+            h.brake()
+            if not self.entered:
+                self.entered = True
+                log(t, "巡场结束。" + h.report().replace("\n", "\n            "))
+                log(t, "现在怠速待命 —— 车静止是【正常结束】，不是卡死。")
+            if t - self.t0 > 5.0:
+                self.t0 = t
+                log(t, "怠速中（整局跑满 600 s 才收局）")
+        return True
+
+
 # ==================================================================== 底盘标定
 class DriveCal:
     """按【真实额定】电机重测底盘特性。上一版世界文件给的 maxTorque 0.50 N·m
@@ -269,9 +380,9 @@ def main():
              "叶尖速上限 %.2f rad/s | 推板 %.0f mm"
         % (P.MOTOR_NOLOAD_W, P.MOTOR_STALL_NM, P.MOTOR_RATED_NM,
            P.SERVO_STALL_NM, P.SERVO_RATED_NM, P.PADDLE_W_MAX, P.PUSHER_STROKE * 1000))
-    task = {"rig": Rig, "drivecal": DriveCal}.get(MODE)
+    task = {"patrol": Patrol, "rig": Rig, "drivecal": DriveCal}.get(MODE)
     if task is None:
-        log(0.0, "未知 MODE=%s（现在支持 rig / drivecal）" % MODE)
+        log(0.0, "未知 MODE=%s（现在支持 patrol / rig / drivecal）" % MODE)
         return
     task = task(hal)
     nxt = 0.0
@@ -285,7 +396,9 @@ def main():
                 % (getattr(task, "st", MODE), odo,
                    " ".join("%5.2f" % rates[w] for w in ("front left", "front right",
                                                          "rear left", "rear right")),
-                   hal.mon["wheel"].peak, 100 * hal.mon["wheel"].peak / P.MOTOR_RATED_NM))
+                   hal.mon["wheel"].peak, 100 * hal.mon["wheel"].peak / P.MOTOR_RATED_NM)
+                + "  超额定累计 %.1f s" % hal.mon["wheel"].over_s)
+        hal.draw_hud(getattr(task, "st", MODE))
         if not task.run():
             break
     print(hal.report())

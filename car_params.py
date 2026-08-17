@@ -166,7 +166,10 @@ PUSHER_CAD_FACE_X = L(X=68.39)                   # CAD 姿态下推板前脸
 # 行程由【齿条长度】而不是舱长决定：齿条要始终罩住 X=-26.5 的齿轮，
 # 故前脸最多前进 105.9 mm、后退 92.8 mm（各留 ~10 mm 啮合余量后取整）。
 PUSHER_HOME_X = L(X=-22.0)                       # 可达的最后位置（不是电池仓前脸！）
-PUSHER_END_X = L(X=128.0)                        # 越过进舱门槛 2 mm
+# 推板前脸的终点：门槛在 X=121，铲板后尖也在 X=121.4（它就是那道桥）。
+# 推到 128 会【穿过铲板】—— 用户截图里那处穿模就是这么来的。
+# Webots 同一 Robot 内不同 Solid 默认不自碰撞，所以只能靠几何限死。
+PUSHER_END_X = L(X=118.0)                        # 停在门槛前 3 mm
 PUSHER_STROKE = PUSHER_END_X - PUSHER_HOME_X     # 0.150 m
 PUSHER_DEAD_X = (L(X=-89.8), PUSHER_HOME_X)      # ⚠ 推不到的死区 68 mm，见冲突 C5
 PUSHER_TURNS = PUSHER_STROKE / (2 * pi * PUSHER_PINION_R)   # 1.99 圈 —— 单圈舵机模式不够

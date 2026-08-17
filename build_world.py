@@ -335,6 +335,9 @@ def build():
       % (f(P.CAM_HFOV), P.CAM_W, P.CAM_H_PX, f(P.CAM_NOISE)))
     A("      children [ Shape { appearance PBRAppearance { baseColor 0.05 0.05 0.06 }")
     A("        geometry Box { size 0.010 0.035 0.035 } } ] }")
+    A("    # 左上角 HUD：把三路 ToF / 陀螺 / 编码器 / 额定占用画出来。")
+    A("    # 这是【车自己画自己的读数】，不是上帝视角 —— 画的就是控制器手里那份数。")
+    A("    Display { name \"hud\" width 330 height 200 }")
     A("")
     # --- 车体视觉件 ---
     mv = mesh("chassis", "0.70 0.74 0.78")
@@ -530,6 +533,10 @@ def selfcheck():
         % P.PUSHER_TURNS, hard=False)
     chk(P.PUSHER_PLATE_Y[0] > P.BIN_FLOOR_FRONT[1],
         "推板下沿低于进舱门槛，推到头会卡住舱底前缘")
+    # C-D2 推板不能撞铲板（同一 Robot 内不自碰撞，只能几何保证）
+    chk(P.PUSHER_END_X < P.SCOOP_REAR_TIP[0] - 0.002,
+        "推板终点 %.1f 会穿过铲板后尖 %.1f" %
+        (P.PUSHER_END_X * 1000, P.SCOOP_REAR_TIP[0] * 1000))
     # C-E0 底板缺口必须罩得住铲板，否则物块进不来
     chk(P.BASE_NOTCH_Z[1] - P.BASE_NOTCH_Z[0] >= P.SCOOP_W,
         "底板缺口宽 %.1f mm < 铲板宽 %.1f mm" %

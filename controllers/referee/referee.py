@@ -27,7 +27,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspa
 import car_params as P                                     # noqa: E402
 
 STEP_MS = 12
-SCENARIO = os.environ.get("SCENARIO", "rig")
+SCENARIO = os.environ.get("SCENARIO", "random")
 N_BLOCKS = int(os.environ.get("N_BLOCKS", "10"))
 SEED = int(os.environ.get("SEED", "1"))
 # 技术挑战赛就是 10 min。**低于 600 s 的自动收局一律不允许** —— 除非物件真坏了。
@@ -152,9 +152,18 @@ class Referee:
         if SCENARIO == "rig":
             # 机构工装：车头正前方一条线，隔离感知与导航，只考机构本身
             x, z, yaw = self._car_frame()
-            for i, sp in enumerate(specs):
-                d = 0.36 + 0.16 * i
-                sp[1], sp[2] = x + d * math.cos(yaw), z - d * math.sin(yaw)
+            k = 0
+            for sp in specs:
+                bx = bz = 0.0
+                while k < 60:                     # 摆到场外就换下一行，别掉墙里
+                    d = 0.36 + 0.16 * (k % 8)
+                    lat = 0.30 * (k // 8)
+                    bx = x + d * math.cos(yaw) - lat * math.sin(yaw)
+                    bz = z - d * math.sin(yaw) - lat * math.cos(yaw)
+                    k += 1
+                    if abs(bx) < P.ARENA_X / 2 - 0.08 and abs(bz) < P.ARENA_Z / 2 - 0.08:
+                        break
+                sp[1], sp[2] = bx, bz
         else:
             margin = 0.10                        # 任务书：随机投放，不贴墙
             for sp in specs:

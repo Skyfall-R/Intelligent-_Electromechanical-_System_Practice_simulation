@@ -86,6 +86,9 @@ class CarHAL:
             self.ws[w] = s
         self._last_ang = {w: 0.0 for w in WHEELS}
         self._omega = {w: 0.0 for w in WHEELS}
+        self._ei = {w: 0.0 for w in WHEELS}          # 每轮速度环积分项
+        self._duty = {w: 0.0 for w in WHEELS}
+        self._stall_s = 0.0
 
         # ---- 舵机 ----
         self.sv, self.svs = {}, {}
@@ -110,6 +113,10 @@ class CarHAL:
         self.cam = robot.getDevice("openmv")
         self.cam.enable(CAM_MS)
         self._cam_next = 0.0
+        try:
+            self.hud = robot.getDevice("hud")
+        except Exception:
+            self.hud = None
 
         # 陀螺零偏：上电即存在（材料说明：静止零漂 ±0.5~1 °/s），且随时间游走。
         # 算法必须自己做静止标定 —— 而且要等过 IMU_WARMUP_S，材料说明给的启动时间是 1000 ms。
@@ -134,6 +141,8 @@ class CarHAL:
             self._omega[w] = (a - self._last_ang[w]) / self.dt
             self._last_ang[w] = a
             self.mon["wheel"].sample(self.wm[w].getTorqueFeedback(), self.dt)
+        tq = max(abs(self.wm[w].getTorqueFeedback() or 0.0) for w in WHEELS)
+        self._stall_s = self._stall_s + self.dt if tq > P.MOTOR_RATED_NM else 0.0
         for k, m in self.sv.items():
             try:
                 self.mon["servo"].sample(m.getTorqueFeedback(), self.dt)
@@ -149,6 +158,7 @@ class CarHAL:
             duty = dict(zip(WHEELS, duty))
         for w in WHEELS:
             d = max(-1.0, min(1.0, duty.get(w, 0.0)))
+            self._duty[w] = d
             om = self._omega[w]
             # 直流电机稳态模型：i = (V·duty − ke·ω)/R，T = kt·i
             i = (P.MOTOR_V * d - P.MOTOR_KE * om) / P.MOTOR_R_OHM
@@ -157,20 +167,38 @@ class CarHAL:
             m.setAvailableTorque(abs(T))
             m.setVelocity(P.MOTOR_NOLOAD_W if T >= 0 else -P.MOTOR_NOLOAD_W)
 
+    # 速度环增益。整定依据：单轮 duty->ω 的直流增益是 V/ke = 33.1 rad/s / 单位占空比，
+    # 电气-机械极点 kt*ke/(R*J) ≈ 7.8 s^-1（J≈6.6e-4 kg·m²，τ≈0.13 s）。
+    # 上一版只有 Kp=0.06，权限是 2 rad/s/单位误差 —— 实测指令 55 mm/s 只跑到 26 mm/s，
+    # 就是这个弱 P 造成的（不是物理、不是电机）。
+    KP_W = 0.35
+    KI_W = 1.5
+
     def drive(self, vx, vy=0.0, wz=0.0):
-        """期望车速 -> 轮速 -> 占空比（开环前馈 + 每轮 P 闭环）。
-        ⚠ 上一版实测：麦轮的各向异性摩擦近似【不能同时给平移和旋转】，
-        三轴同时发指令时合成运动只剩约 50%。分开发。"""
+        """期望车速 -> 麦轮逆解 -> 每轮速度环 PI -> 占空比。
+        ⚠ 上一版实测结论保留：麦轮的各向异性摩擦近似【不能同时给平移和旋转】，
+        三轴同时发指令时合成运动只剩约 50%。所以平移和旋转要分开发。"""
         duty = {}
         for w in WHEELS:
             cx, cy, cw = _IK[w]
             wt = (cx * vx + cy * vy + cw * wz) / P.WHEEL_R      # 目标轮角速度
-            # 前馈：达到 wt 需要的占空比（空载）；再加转速误差的 P 项
-            ff = P.MOTOR_KE * wt / P.MOTOR_V
-            duty[w] = ff + 0.06 * (wt - self._omega[w])
+            ff = P.MOTOR_KE * wt / P.MOTOR_V                    # 空载前馈
+            e = wt - self._omega[w]
+            self._ei[w] += e * self.dt
+            d = ff + self.KP_W * e + self.KI_W * self._ei[w]
+            if abs(d) > 1.0:                                    # 抗积分饱和
+                self._ei[w] -= e * self.dt
+                d = max(-1.0, min(1.0, d))
+            duty[w] = d
         self.set_wheel_duty(duty)
 
+    def stall_seconds(self):
+        """连续超额定扭矩的时长。用来在【真车会烧电机】之前主动松手。"""
+        return self._stall_s
+
     def brake(self):
+        for w in WHEELS:
+            self._ei[w] = 0.0
         self.set_wheel_duty([0, 0, 0, 0])
 
     def wheel_angles(self):
@@ -225,6 +253,38 @@ class CarHAL:
         if img is None:
             return None
         return (self.cam.getWidth(), self.cam.getHeight(), img)
+
+    # ------------------------------------------------------------ HUD
+    def draw_hud(self, state=""):
+        """把控制器【自己手里那份读数】画到左上角。不是上帝视角。"""
+        d = self.hud
+        if d is None:
+            return
+        d.setColor(0x101418); d.fillRectangle(0, 0, d.getWidth(), d.getHeight())
+        d.setColor(0x00FF88)
+        y = 4
+        def line(t, col=0x00FF88):
+            nonlocal y
+            d.setColor(col); d.drawText(t, 4, y); y += 15
+        line("t=%7.2f  state=%s" % (self.t, state), 0xFFFFFF)
+        for k in ("left_front", "left_rear", "rear"):
+            v = self.tof(k)
+            line("ToF %-11s %s" % (k, "----- 超量程" if v is None else "%6.1f mm" % (v * 1000)),
+                 0x66CCFF if v is not None else 0xFF6666)
+        gz = math.degrees(self.gyro_yaw_rate())
+        ax, ay, az = self.accel_xyz()
+        line("gyro yaw  %7.2f deg/s%s" % (gz, "" if self.imu_ready() else "  (预热中)"),
+             0xFFCC44 if self.imu_ready() else 0xFF6666)
+        line("accel  %5.2f %5.2f %5.2f m/s2" % (ax, ay, az), 0xFFCC44)
+        a = self.wheel_angles()
+        line("odo    %7.1f mm" % (sum(a.values()) / 4 * P.WHEEL_R * 1000), 0xFFFFFF)
+        line("w rad/s %s" % " ".join("%5.2f" % self._omega[w] for w in WHEELS), 0xAAAAAA)
+        line("duty    %s" % " ".join("%5.2f" % self._duty[w] for w in WHEELS), 0xAAAAAA)
+        m = self.mon["wheel"]
+        line("扭矩 峰值 %.4f N·m = %.0f%% 额定" % (m.peak, 100 * m.peak / m.rated),
+             0xFF8844 if m.peak > m.rated else 0x00FF88)
+        line("超额定累计 %.1f s  连续 %.2f s" % (m.over_s, self._stall_s),
+             0xFF8844 if self._stall_s > 0.5 else 0x00FF88)
 
     # ------------------------------------------------------------ 收尾
     def report(self):
