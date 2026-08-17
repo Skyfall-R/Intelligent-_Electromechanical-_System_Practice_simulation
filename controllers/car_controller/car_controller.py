@@ -891,7 +891,8 @@ class DriveCal:
                 self.entered = True
                 self.st = "done"
                 self._summary()
-            return t - self.t0 < 3.0
+            return True          # 测完就原地待命，**不退出**：任何模式都跑满整局，
+                                 # 提前退出这条线已经踩过一次，不再踩第二次。
 
         name, vx, vy, wz = self.SEGS[self.i]
         sign = 1.0 if self.phase == 0 else -1.0
