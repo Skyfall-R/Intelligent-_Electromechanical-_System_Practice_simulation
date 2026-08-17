@@ -150,12 +150,12 @@ DEF CAR Robot {
                 Shape { appearance PBRAppearance { baseColor 0.30 0.62 0.45 roughness 0.55 metalness 0.15 } geometry Mesh { url [ "../meshes/scoop.stl" ] } }
               ]
               boundingObject Group { children [
-                Pose { translation -0.002841 0.005182 0 rotation 0 0 1 1.118951 children [ Box { size 0.012505 0.004 0.116 } ] }
-                Pose { translation 0.005579 0.010103 0 rotation 0 0 1 0.056888 children [ Box { size 0.014774 0.004 0.116 } ] }
-                Pose { translation 0.029653 0.003923 0 rotation 0 0 1 -0.366562 children [ Box { size 0.037555 0.004 0.116 } ] }
-                Pose { translation 0.049152 -0.006784 0 rotation 0 0 1 -1.018502 children [ Box { size 0.011265 0.004 0.116 } ] }
-                Pose { translation 0.007748 -0.00613 0 rotation 0 0 1 -0.531089 children [ Box { size 0.032716 0.004 0.116 } ] }
-                Pose { translation 0.036656 -0.011934 0 rotation 0 0 1 0.137413 children [ Box { size 0.032486 0.004 0.116 } ] }
+                Pose { translation -0.001041 0.004308 0 rotation 0 0 1 1.118951 children [ Box { size 0.012505 0.008 0.116 } ] }
+                Pose { translation 0.005692 0.008106 0 rotation 0 0 1 0.056888 children [ Box { size 0.014774 0.008 0.116 } ] }
+                Pose { translation 0.028936 0.002056 0 rotation 0 0 1 -0.366562 children [ Box { size 0.037555 0.008 0.116 } ] }
+                Pose { translation 0.04745 -0.007834 0 rotation 0 0 1 -1.018502 children [ Box { size 0.011265 0.008 0.116 } ] }
+                Pose { translation 0.008761 -0.004406 0 rotation 0 0 1 -0.531089 children [ Box { size 0.032716 0.008 0.116 } ] }
+                Pose { translation 0.036382 -0.009953 0 rotation 0 0 1 0.137413 children [ Box { size 0.032486 0.008 0.116 } ] }
               ] }
               physics Physics { density -1 mass 0.06 }
             } }
@@ -185,7 +185,7 @@ DEF CAR Robot {
               springConstant 0.12 dampingConstant 0.006 }
             endPoint Solid { translation 0.0434 0 0 name "paddle blade" contactMaterial "blade"
               children [  ]
-              boundingObject Box { size 0.0782 0.006 0.106 }
+              boundingObject Pose { translation -0.00365 0 0 children [ Box { size 0.0905 0.006 0.106 } ] }
               physics Physics { density -1 mass 0.014 }
             } }
         ]
@@ -299,6 +299,7 @@ DEF CAR Robot {
     Pose { translation 0.2142 0.0384 -0.095 children [ Box { size 0.08 0.004 0.05 } ] }   # 左横梁
     Pose { translation 0.2142 0.0384 0.095 children [ Box { size 0.08 0.004 0.05 } ] }   # 右横梁
     Pose { translation 0.115 0.12115 0 children [ Box { size 0.05 0.106 0.05 } ] }   # 桅杆
+    Pose { translation 0.115 0.18315 0 children [ Box { size 0.05 0.048 0.05 } ] }   # 桅杆顶段
     Pose { translation 0.1517 0.16435 0 rotation 0 0 1 -0.82 children [ Box { size 0.062 0.012 0.04 } ] }   # 相机臂
     Pose { translation 0.06995 -0.00375 0.1308 children [ Box { size 0.0266 0.034 0.0216 } ] }   # 传动-前右
     Pose { translation 0.06995 -0.00375 -0.1308 children [ Box { size 0.0266 0.034 0.0216 } ] }   # 传动-前左

@@ -222,14 +222,47 @@ class Referee:
         # 真值轨迹。**只有裁判写，车永远不读** —— 用来事后核对"指令让车往哪走、
         # 车实际往哪走"。麦轮辊子方向对不对，只有这份数据能一锤定音。
         truth = open(os.path.join(RESULTS, "truth.csv"), "w", encoding="utf-8", buffering=1)
-        truth.write("t,x,z,yaw_deg\n")
+        truth.write("t,x,y,z,yaw_deg,roll_deg,pitch_deg,n_fl,n_fr,n_rl,n_rr,n_body\n")
         nxt_truth = 0.0
+        # 【为什么要记 y 和接触点数】"车平躺在地上、轮子压不住地"这句话，
+        # 光看 x/z 看不出来。y 直接说明车沉了多少（轮轴应恒在 29.75 mm）；
+        # 每个轮子的 getContactPoints() 条数直接说明它到底有没有压在地上。
+        # 静态几何逐项核对过都是对的，所以问题只可能出在【运行时】—— 那就必须现场量。
+        wheels = {}
+        for k, d in (("fl", "WHEEL_FL"), ("fr", "WHEEL_FR"),
+                     ("rl", "WHEEL_RL"), ("rr", "WHEEL_RR")):
+            wheels[k] = self.sv.getFromDef(d)
+        nxt_say = 0.0
         while self.sv.step(STEP_MS) != -1:
             self.t += STEP_MS / 1000.0
             if self.t >= nxt_truth:
                 nxt_truth = self.t + 0.05
                 fx, fz, fyaw = self._car_frame()
-                truth.write("%.3f,%.5f,%.5f,%.3f\n" % (self.t, fx, fz, math.degrees(fyaw)))
+                pos = self.car.getField("translation").getSFVec3f()
+                Rm = self.car.getOrientation()
+                roll = math.degrees(math.atan2(Rm[7], Rm[4]))
+                pitch = math.degrees(math.asin(max(-1.0, min(1.0, -Rm[1]))))
+                nc = {}
+                for k, nd in wheels.items():
+                    try:
+                        nc[k] = len(nd.getContactPoints()) if nd else -1
+                    except Exception:
+                        nc[k] = -1
+                try:
+                    nb = len(self.car.getContactPoints(True)) - sum(max(0, v) for v in nc.values())
+                except Exception:
+                    nb = -1
+                truth.write("%.3f,%.5f,%.5f,%.5f,%.3f,%.3f,%.3f,%d,%d,%d,%d,%d\n"
+                            % (self.t, fx, pos[1], fz, math.degrees(fyaw), roll, pitch,
+                               nc.get("fl", -1), nc.get("fr", -1),
+                               nc.get("rl", -1), nc.get("rr", -1), nb))
+                if self.t >= nxt_say:
+                    nxt_say = self.t + 5.0
+                    self.say("接地 y=%.1f mm（轮轴应 %.1f）横滚 %+.1f° 俯仰 %+.1f° | "
+                             "轮接触点 fl=%d fr=%d rl=%d rr=%d 车身其余=%d"
+                             % (pos[1] * 1000, P.WHEEL_R * 1000, roll, pitch,
+                                nc.get("fl", -1), nc.get("fr", -1),
+                                nc.get("rl", -1), nc.get("rr", -1), nb))
             for i, b in enumerate(self.blocks):
                 if not b["in_bin"] and self.in_bin(b):
                     b["in_bin"] = True

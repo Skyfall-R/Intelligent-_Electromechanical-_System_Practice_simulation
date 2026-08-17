@@ -170,6 +170,11 @@ def chassis_pieces():
     out.append(("桅杆", (P.L(X=101.0), P.L(Y=133.0), 0.0), 0.0,
                 (0.050, 0.106, 0.050), (0.050, 0.106, 0.050),
                 (P.L(X=101.0), P.L(Y=133.0), 0.0), "0.55 0.16 0.62", 0))
+    # 相机桅杆顶段：视觉网格到离地 246 mm，碰撞体原来只到 204 mm，
+    # 中间 42 mm 是"看得见碰不着"的 —— 车头顶到围挡时相机会从墙里穿过去。
+    out.append(("桅杆顶段", (P.L(X=101.0), P.L(Y=195.0), 0.0), 0.0,
+                (0.050, 0.048, 0.050), (0.050, 0.048, 0.050),
+                (P.L(X=101.0), P.L(Y=195.0), 0.0), "0.55 0.16 0.62", 0))
     out.append(("相机臂", (P.L(X=137.7), P.L(Y=176.2), 0.0), -0.82,
                 (0.062, 0.012, 0.040), (0.062, 0.012, 0.040),
                 (P.L(X=137.7), P.L(Y=176.2), 0.0), "0.55 0.16 0.62", 0))
@@ -209,8 +214,10 @@ def cyl_z(height, radius, subdivision):
             "subdivision %d } ] }" % (f(height), f(radius), subdivision))
 
 
-def scoop_shell():
-    """铲板 = 6 块薄板拼的弯壳（上表面 4 段 + 下表面 2 段），坐标相对铰轴。"""
+def scoop_shell(thick=None):
+    """铲板 = 6 块薄板拼的弯壳（上表面 4 段 + 下表面 2 段），坐标相对铰轴。
+    thick=None 用视觉厚度；碰撞体传 SCOOP_T_COL（更厚，只往背离物块的一侧长）。"""
+    thick = P.SCOOP_T if thick is None else thick
     px, py = P.SCOOP_PIVOT
     def rel(Xmm, Ymm):
         return (P.L(X=Xmm) - px, P.L(Y=Ymm) - py)
@@ -222,9 +229,9 @@ def scoop_shell():
            (rel(149.64, -13.64), rel(181.82, -9.19))]
     out = []
     for p0, p1 in top:                      # 板体长在【下】侧（物块走上表面）
-        out.append(plate(p0, p1, P.SCOOP_T, P.SCOOP_W, inward=-1))
+        out.append(plate(p0, p1, thick, P.SCOOP_W, inward=-1))
     for p0, p1 in bot:                      # 板体长在【上】侧
-        out.append(plate(p0, p1, P.SCOOP_T, P.SCOOP_W, inward=+1))
+        out.append(plate(p0, p1, thick, P.SCOOP_W, inward=+1))
     return out
 
 
@@ -412,7 +419,7 @@ def build():
             A("                " + box_vis(c, a, sz, "0.30 0.62 0.45"))
     A("              ]")
     A("              boundingObject Group { children [")
-    for c, a, sz in scoop_shell():
+    for c, a, sz in scoop_shell(P.SCOOP_T_COL):
         A("                " + box_pose(c, a, sz, geom=False))
     A("              ] }")
     A("              physics Physics { density -1 mass %s }" % f(P.MASS_SCOOP))
@@ -464,8 +471,14 @@ def build():
     A("              children [ %s ]" % ("" if USE_MESH else
       "Shape { appearance PBRAppearance { baseColor 0.08 0.34 0.72 roughness 0.7 } geometry Box { size %s %s %s } }"
       % (f(P.PADDLE_BLADE_R1 - P.PADDLE_BLADE_R0), f(P.PADDLE_BLADE_T), f(P.PADDLE_W))))
-    A("              boundingObject Box { size %s %s %s }"
-      % (f(P.PADDLE_BLADE_R1 - P.PADDLE_BLADE_R0), f(P.PADDLE_BLADE_T_COL), f(P.PADDLE_W)))
+    # 碰撞盒按 check_clipping 实测的网格范围给，不是按名义叶长 —— 叶尖那 1.5 mm
+    # 原来是"看得见碰不着"的，物块会从叶尖穿过去。
+    _bl = P.PADDLE_COL_X[1] - P.PADDLE_COL_X[0]
+    _bc = (P.PADDLE_COL_X[0] + P.PADDLE_COL_X[1]) / 2 - (
+        P.PADDLE_BLADE_R0 + (P.PADDLE_BLADE_R1 - P.PADDLE_BLADE_R0) / 2)
+    A("              boundingObject Pose { translation %s 0 0 children [ "
+      "Box { size %s %s %s } ] }"
+      % (f(_bc), f(_bl), f(P.PADDLE_BLADE_T_COL), f(P.PADDLE_W)))
     A("              physics Physics { density -1 mass %s }" % f(P.MASS_PADDLE_BLADE))
     A("            } }")
     A("        ]")
