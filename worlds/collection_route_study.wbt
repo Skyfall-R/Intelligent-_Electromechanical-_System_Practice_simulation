@@ -160,7 +160,7 @@ DEF CAR Robot {
               physics Physics { density -1 mass 0.06 }
             } }
         ]
-        boundingObject Cylinder { height 0.0232 radius 0.005 subdivision 8 }
+        boundingObject Pose { rotation 1 0 0 1.5708 children [ Cylinder { height 0.0232 radius 0.005 subdivision 8 } ] }
         physics Physics { density -1 mass 0.012 }
       }
     }
@@ -189,7 +189,7 @@ DEF CAR Robot {
               physics Physics { density -1 mass 0.014 }
             } }
         ]
-        boundingObject Cylinder { height 0.106 radius 0.0045 subdivision 10 }
+        boundingObject Pose { rotation 1 0 0 1.5708 children [ Cylinder { height 0.106 radius 0.0045 subdivision 10 } ] }
         physics Physics { density -1 mass 0.02 damping Damping { linear 0 angular 0.02 } }
       }
     }
@@ -226,7 +226,7 @@ DEF CAR Robot {
       endPoint DEF WHEEL_FL Solid { translation 0.06995 0 -0.1576 name "front left wheel"
         contactMaterial "wheel-fl"
         children [ Shape { appearance PBRAppearance { baseColor 0.13 0.13 0.15 roughness 0.55 metalness 0.15 } geometry Mesh { url [ "../meshes/wheel_l.stl" ] } } ]
-        boundingObject Cylinder { height 0.032 radius 0.02975 subdivision 16 }
+        boundingObject Pose { rotation 1 0 0 1.5708 children [ Cylinder { height 0.032 radius 0.02975 subdivision 16 } ] }
         physics Physics { density -1 mass 0.0875 }
       }
     }
@@ -243,7 +243,7 @@ DEF CAR Robot {
       endPoint DEF WHEEL_FR Solid { translation 0.06995 0 0.1576 name "front right wheel"
         contactMaterial "wheel-fr"
         children [ Shape { appearance PBRAppearance { baseColor 0.13 0.13 0.15 roughness 0.55 metalness 0.15 } geometry Mesh { url [ "../meshes/wheel_r.stl" ] } } ]
-        boundingObject Cylinder { height 0.032 radius 0.02975 subdivision 16 }
+        boundingObject Pose { rotation 1 0 0 1.5708 children [ Cylinder { height 0.032 radius 0.02975 subdivision 16 } ] }
         physics Physics { density -1 mass 0.0875 }
       }
     }
@@ -260,7 +260,7 @@ DEF CAR Robot {
       endPoint DEF WHEEL_RL Solid { translation -0.06995 0 -0.1576 name "rear left wheel"
         contactMaterial "wheel-rl"
         children [ Shape { appearance PBRAppearance { baseColor 0.13 0.13 0.15 roughness 0.55 metalness 0.15 } geometry Mesh { url [ "../meshes/wheel_l.stl" ] } } ]
-        boundingObject Cylinder { height 0.032 radius 0.02975 subdivision 16 }
+        boundingObject Pose { rotation 1 0 0 1.5708 children [ Cylinder { height 0.032 radius 0.02975 subdivision 16 } ] }
         physics Physics { density -1 mass 0.0875 }
       }
     }
@@ -277,7 +277,7 @@ DEF CAR Robot {
       endPoint DEF WHEEL_RR Solid { translation -0.06995 0 0.1576 name "rear right wheel"
         contactMaterial "wheel-rr"
         children [ Shape { appearance PBRAppearance { baseColor 0.13 0.13 0.15 roughness 0.55 metalness 0.15 } geometry Mesh { url [ "../meshes/wheel_r.stl" ] } } ]
-        boundingObject Cylinder { height 0.032 radius 0.02975 subdivision 16 }
+        boundingObject Pose { rotation 1 0 0 1.5708 children [ Cylinder { height 0.032 radius 0.02975 subdivision 16 } ] }
         physics Physics { density -1 mass 0.0875 }
       }
     }

@@ -19,6 +19,7 @@
 """
 from __future__ import annotations
 
+import io
 import math
 import sys
 from pathlib import Path
@@ -182,6 +183,30 @@ def chassis_pieces():
             out.append(("传动-%s%s" % ("前" if sx > 0 else "后", "右" if sz > 0 else "左"),
                         c, 0.0, sz_, sz_, c, "0.45 0.47 0.50", 0))
     return out
+
+
+def cyl_z(height, radius, subdivision):
+    """轴向沿【Z】的圆柱碰撞体。
+
+    ⚠ Webots 的 Cylinder 节点轴向是局部 **+Y**，而本车所有转动副的轴都是 **Z**
+    （轮子、铲板铰、拨轮铰）。直接写 `boundingObject Cylinder{}` 得到的是一张
+    【立着的饼】，不是轮子 —— 2026-08-17 的整局失败就是这么来的：
+
+        轮转角 phi=0°   碰撞体最低点离地 +13.75 mm  悬空
+        phi=30°                        +1.02 mm  悬空
+        phi=60°                        -4.01 mm  扎进地里
+        phi=90°                         0.00 mm  刚好接触
+
+    也就是说四个轮子变成了四个【凸轮】：每转 1/4 圈把车顶起来一次，其余时间
+    整车靠底板（离地 4.95 mm）蹭地走，body|floor 的 mu=0.30 全程加在电机上。
+    实测现象全部对得上：扭矩钉在堵转值 316% 额定、走不动、"横冲直撞"、穿模。
+    上一轮花在麦轮摩擦轴向上的排查（mu_eff 0.83）其实是在量【肚皮的摩擦】，
+    辊子根本没碰到地。
+
+    所以任何绕 Z 的圆柱碰撞体都必须走这个函数，不许再直接写 Cylinder。
+    """
+    return ("Pose { rotation 1 0 0 1.5708 children [ Cylinder { height %s radius %s "
+            "subdivision %d } ] }" % (f(height), f(radius), subdivision))
 
 
 def scoop_shell():
@@ -393,8 +418,7 @@ def build():
     A("              physics Physics { density -1 mass %s }" % f(P.MASS_SCOOP))
     A("            } }")
     A("        ]")
-    A("        boundingObject Cylinder { height %s radius %s subdivision 8 }"
-      % (f(P.SCOOP_W * 0.2), f(P.SCOOP_HUB_R)))
+    A("        boundingObject " + cyl_z(P.SCOOP_W * 0.2, P.SCOOP_HUB_R, 8))
     A("        physics Physics { density -1 mass 0.012 }")
     A("      }")
     A("    }")
@@ -445,8 +469,7 @@ def build():
     A("              physics Physics { density -1 mass %s }" % f(P.MASS_PADDLE_BLADE))
     A("            } }")
     A("        ]")
-    A("        boundingObject Cylinder { height %s radius %s subdivision 10 }"
-      % (f(P.PADDLE_W), f(P.PADDLE_HUB_R)))
+    A("        boundingObject " + cyl_z(P.PADDLE_W, P.PADDLE_HUB_R, 10))
     A("        physics Physics { density -1 mass %s damping Damping { linear 0 angular 0.02 } }"
       % f(P.MASS_PADDLE_HUB))
     A("      }")
@@ -505,8 +528,7 @@ def build():
           ("Shape { appearance PBRAppearance { baseColor 0.10 0.10 0.12 roughness 1 } "
            "geometry Cylinder { height %s radius %s subdivision 24 } }"
            % (f(P.WHEEL_W), f(P.WHEEL_R)))))
-        A("        boundingObject Cylinder { height %s radius %s subdivision 16 }"
-          % (f(P.WHEEL_W), f(P.WHEEL_R)))
+        A("        boundingObject " + cyl_z(P.WHEEL_W, P.WHEEL_R, 16))
         A("        physics Physics { density -1 mass %s }" % f(P.MASS_WHEEL))
         A("      }")
         A("    }")
@@ -557,6 +579,26 @@ def selfcheck():
     chk(P.PUSHER_HOME_X <= P.BATT_X[1] + 0.004,
         "推板起点 %.1f 没贴到电池仓前脸 %.1f，中间会留死区"
         % (P.PUSHER_HOME_X * 1000, P.BATT_X[1] * 1000), hard=False)
+    # C-0 接地检查。**这条是 2026-08-17 整局失败之后加的，别删。**
+    # Webots 的 Cylinder 轴向是 +Y，本车所有转动副的轴是 Z；忘了转 90° 的话
+    # 轮子碰撞体变成"立着的饼"，四个轮子成了四个凸轮，整车靠底板蹭地。
+    # 这种错在日志里只表现为"扭矩很大、走不动"，非常难反查，所以必须在生成时就拦住。
+    import os as _os
+    _wbt = _os.path.join(_os.path.dirname(_os.path.abspath(__file__)),
+                         "worlds", "collection_route_study.wbt")
+    body_txt = io.open(_wbt, encoding="utf-8").read() if _os.path.exists(_wbt) else ""
+    chk("boundingObject Cylinder" not in body_txt,
+        "有裸 Cylinder 当碰撞体（Webots 的 Cylinder 轴向是 +Y，本车的铰轴是 Z）—— "
+        "必须用 cyl_z() 包一层 Pose{rotation 1 0 0 1.5708}")
+    wheel_low = -P.WHEEL_R                       # Z 向圆柱，最低点与转角无关
+    chassis_low = min(c[1] - sz[1] / 2 for _, c, _, sz, _, _, _, _ in chassis_pieces())
+    print("--- 接地检查：轮子碰撞体最低点 %.2f mm（=地面，与转角无关）；"
+          "底盘最低碰撞点离地 %.2f mm ---"
+          % ((wheel_low - G) * 1000, (chassis_low - G) * 1000))
+    chk(chassis_low > wheel_low + 0.002,
+        "底盘碰撞体最低点只比轮子低点高 %.2f mm，车会拿肚皮蹭地"
+        % ((chassis_low - wheel_low) * 1000))
+
     chk(P.PUSHER_TURNS <= 1.0,
         "推板要转 %.2f 圈，STS3032 舵机模式只有 1 圈 —— 必须走电机模式 + 多圈计数"
         % P.PUSHER_TURNS, hard=False)

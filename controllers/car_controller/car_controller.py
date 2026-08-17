@@ -249,7 +249,13 @@ class Auto:
     JAM_S = 6.0
     JAM_MM = 0.030
     JAM_TOF_M = 0.020             # ToF 读数变化超过它就算车真的动了（噪声 ~5 mm）
-    CAPACITY = 5
+    # 车厢容量。**上一版写 5 是我按"排成一条线"估的，错了**：
+    # 储物仓净空 110(宽) x 211(长) x 67(高) mm = 23200 mm² 地板。
+    # 25 mm 立方横排能放 4 个、纵向 8 排；Ø30 圆柱横排 3 个、纵向 7 排。
+    # 就算乱堆不排队，10 个物块占地也只有 23200 mm² 的四成左右。
+    # 所以整局 10 个【一趟装得下，不需要中途回仓卸货】。
+    # 这里仍留一个数而不是写死无穷：万一实测发现堆叠会挡住推板，改这一个数就行。
+    CAPACITY = 12
     DOCK_AT_S = 300.0
     MATCH_S = 600.0               # 比赛时长是【规则给的常数】，不是传感器输入，可以写死
     RESERVE_S = 70.0              # 留给"横穿全场 + 对接 + 卸料"的余量（走查实测 49+30 s）
@@ -1153,6 +1159,7 @@ class DriveCal:
         #   ground = 陀螺/ToF 说车实际走了多快 -> 真实运动，规划用这个
         # 麦轮的辊子在滑，两者差多少就是打滑，差值【不是 bug 是构型固有量】。
         tofE, ekfx, ekfz, encx, encz, encyaw, gyroyaw = self.snap
+        dir_err = float("nan")
         if rot:
             d_enc = abs(encyaw - self.p_start[5])
             d_ref = abs(gyroyaw - self.p_start[6])
@@ -1180,6 +1187,14 @@ class DriveCal:
             else:
                 d_ref, ref_name = d_tof, "ToF原始"
             loop, ground = math.hypot(avx, avy), d_ref / dt_win
+            # 【辊子方向对不对，看这个】指令让车往 phi 方向走，实际走的是哪个方向？
+            # 麦轮的 frictionRotation 若与逆解不匹配，横移会走偏甚至反向。
+            # 用 EKF 位移在【车体系】的方向和指令方向比，差 180° 就是符号反了。
+            wdx, wdz = ekfx - self.p_start[0], ekfz - self.p_start[1]
+            th0 = self.p_start[2]
+            c0, s0 = math.cos(th0), math.sin(th0)
+            bx_, bz_ = wdx * c0 - wdz * s0, wdx * s0 + wdz * c0
+            dir_err = math.degrees(wrap_pi(math.atan2(-bz_, bx_) - math.atan2(vy, vx)))
         slip = 1.0 - d_ref / d_enc if d_enc > 1e-6 else float("nan")
 
         over = 100.0 * self.vpeak / loop - 100.0 if loop > 1e-6 else 0.0
@@ -1189,7 +1204,8 @@ class DriveCal:
                    slip=slip, ref=ref_name, rise=self.rise, over=over,
                    tq_peak=self.tq_peak, tq_mean=tq_mean, over_s=self.over_s,
                    sat_s=self.sat_s, d_enc=d_enc, d_ref=d_ref, trunc=int(self.trunc), valid=1,
-                   d_ekf=(d_ekf if not rot else float("nan")))
+                   d_ekf=(d_ekf if not rot else float("nan")),
+                   dir_err=(float("nan") if rot else dir_err))
         self.rows.append(row)
         log(self.h.t, "%-16s %7.3f %7.3f %7.3f %5.0f%% %5.0f%% %6s %5.0f%% %5.0f%%%s"
             % (name, cmd, loop, ground, 100 * row["r_loop"], 100 * slip,
@@ -1209,6 +1225,17 @@ class DriveCal:
                    100 * r["tq_peak"] / P.MOTOR_RATED_NM, 100 * r["tq_mean"] / P.MOTOR_RATED_NM,
                    r["over_s"], r["sat_s"], "  [无效]" if not r["valid"] else
                    ("  [截断]" if r["trunc"] else "")))
+        bads = [r for r in self.rows if r["valid"] and r.get("dir_err") == r.get("dir_err")
+                and abs(r["dir_err"]) > 25]
+        if bads:
+            log(t, "⚠ 这几段【实际走的方向和指令方向对不上】，麦轮辊子方向（frictionRotation）"
+                   "多半和逆解不匹配：%s"
+                % "、".join("%s 偏 %.0f°" % (r["name"], r["dir_err"]) for r in bads))
+        else:
+            ok = [r for r in self.rows if r["valid"] and r.get("dir_err") == r.get("dir_err")]
+            if ok:
+                log(t, "辊子方向校核：直行/横移的实际方向与指令方向最大差 %.0f° —— 匹配。"
+                    % max(abs(r["dir_err"]) for r in ok))
         bad = [r["name"] for r in self.rows if not r["valid"]]
         if bad:
             log(t, "⚠ 这些段没测出来，结论里不算数：%s" % "、".join(bad))
