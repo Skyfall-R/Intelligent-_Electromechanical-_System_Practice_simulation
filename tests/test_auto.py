@@ -133,6 +133,12 @@ class FakeIntake:
     def busy(self):
         return self.st not in ("idle", "ok", "fail")
 
+    def park_angle(self):
+        return P.PADDLE_PARK
+
+    def open_angle(self):
+        return P.PADDLE_OPEN
+
     def start(self):
         self.st, self.t0, self.done_ok = "sweep", self.h.t, False
 

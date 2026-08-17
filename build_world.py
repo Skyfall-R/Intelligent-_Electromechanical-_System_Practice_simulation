@@ -412,8 +412,13 @@ def build():
     A("      device [")
     A("        RotationalMotor { name \"paddle motor\" maxVelocity %s acceleration 30"
       % f(P.PADDLE_W_MAX * 1.02))
-    A("          maxTorque %s minPosition %s maxPosition %s }"
-      % (f(P.SERVO_STALL_NM), f(P.PADDLE_RANGE[0]), f(P.PADDLE_RANGE[1])))
+    # 【不写 min/maxPosition】—— 拨轮要连续整圈转：半圈把物块扫进舱，半圈把叶片带出舱口。
+    # 写了限位就转不满一圈，物块会被叶片回摆时扒拉出来。
+    if P.PADDLE_RANGE is None:
+        A("          maxTorque %s }" % f(P.SERVO_STALL_NM))
+    else:
+        A("          maxTorque %s minPosition %s maxPosition %s }"
+          % (f(P.SERVO_STALL_NM), f(P.PADDLE_RANGE[0]), f(P.PADDLE_RANGE[1])))
     A("        PositionSensor { name \"paddle sensor\" }")
     A("      ]")
     A("      endPoint DEF PADDLE Solid { translation %s %s 0 name \"paddle\" contactMaterial \"blade\""
@@ -555,6 +560,9 @@ def selfcheck():
     chk(P.PUSHER_TURNS <= 1.0,
         "推板要转 %.2f 圈，STS3032 舵机模式只有 1 圈 —— 必须走电机模式 + 多圈计数"
         % P.PUSHER_TURNS, hard=False)
+    chk(P.PADDLE_RANGE is not None,
+        "拨轮每收一个物块要整转 1 圈（半圈扫入 + 半圈开口），一整局约 10 圈；"
+        "STS3032 舵机模式只有 1 圈 —— 同样必须走电机模式 + 多圈计数", hard=False)
     chk(P.PUSHER_PLATE_Y[0] > P.BIN_FLOOR_FRONT[1],
         "推板下沿低于进舱门槛，推到头会卡住舱底前缘")
     # C-D2 推板不能撞铲板（同一 Robot 内不自碰撞，只能几何保证）
@@ -588,7 +596,7 @@ def selfcheck():
              (P.BIN_ROOF_REAR[1] - P.BIN_FLOOR_REAR[1]) * 1000))
     for m in info:
         print("[设计意图·已按柔性件建模] " + m)
-    A_GROUP = ("推板要转",)                                   # 仿真已绕过
+    A_GROUP = ("推板要转", "拨轮每收一个物块")                 # 仿真已绕过
     a = [m for m in warn if any(k in m for k in A_GROUP)]
     b_ = [m for m in warn if m not in a]
     if b_:

@@ -48,8 +48,20 @@ class Localizer:
         self.Pm = [[0.02 ** 2, 0, 0], [0, 0.02 ** 2, 0], [0, 0, math.radians(2) ** 2]]
         self.n_acc = 0
         self.n_rej = 0
+        self._win = []            # 最近 N 次 ToF 更新的采纳/丢弃，用来判"位姿假设还成不成立"
 
     # ---------------------------------------------------------------- 预测
+    # 一个控制周期内，修正量最多把估计挪这么多。
+    # 【为什么必须限】离线走查 SEED=3：车顶在墙上不动了，但麦轮辊子在滑、
+    # 编码器照样报速度（这是麦轮里程计的结构性失明，不是 bug），EKF 于是一路盲推；
+    # 协方差随之涨大，接着 ToF 的修正被放大成【一步几十毫米】，
+    # 而且此时射线关联到的是【错的那面墙】—— 1.7 s 里估计位置被拽走 780 mm，
+    # 最后锁死在关于场心点对称的镜像解上（矩形场地对这套传感器布置是精确对称的，
+    # 也就是说光靠 ToF **在数学上就分不出真解和镜像解**）。
+    # 限速把"一步跳过去"变成"慢慢挪"，错误关联来不及把估计带走就会被后续观测推翻。
+    MAX_CORR_M = 0.005               # 5 mm/步 ≈ 0.4 m/s 修正速率
+    MAX_CORR_RAD = math.radians(0.2)  # 0.2°/步 ≈ 17°/s
+
     def predict(self, vx, vy, wz, dt):
         """vx/vy 是【车体系】速度（编码器正解），wz 是陀螺角速度。"""
         c, s = math.cos(self.th), math.sin(self.th)
@@ -63,6 +75,11 @@ class Localizer:
         for i in range(2):
             self.Pm[i][i] += q_lin ** 2
         self.Pm[2][2] += q_ang ** 2
+        # 修正量限速的基准要取在【预测走完之后】。取在预测之前的话，
+        # 限幅会把陀螺预测本身一起削掉：原地转 0.35 rad/s 时一步就要转 0.24°，
+        # 比 0.2° 的限幅还大，于是航向被硬生生压慢，一圈下来能差出 30°。
+        # （这个错我犯过一次，离线走查立刻就露出来了。）
+        self._anchor = (self.x, self.z, self.th)
 
     # ---------------------------------------------------------------- 射线求交
     def expected(self, name, pose=None):
@@ -97,11 +114,13 @@ class Localizer:
             return False
         e = self.expected(name)
         if e is None:
+            self._note(0)                      # 超量程/打不到墙，也算这一路没帮上忙
             return False
         pred = e[0]
         y = meas - pred
         if abs(y) > GATE:
             self.n_rej += 1
+            self._note(0)
             return False                       # 多半打在物块上，丢弃
         # 数值雅可比（3 次前向差分。解析式在角落处会分段，数值的更稳）
         H, d = [0.0, 0.0, 0.0], (1e-4, 1e-4, 1e-4)
@@ -111,6 +130,7 @@ class Localizer:
             pp[i] += d[i]
             ee = self.expected(name, tuple(pp))
             if ee is None or ee[1] != e[1]:
+                self._note(0)
                 return False                   # 扰动换了墙，这一步不修正
             H[i] = (ee[0] - pred) / d[i]
         # S = H P H^T + R
@@ -120,11 +140,66 @@ class Localizer:
         self.x += K[0] * y
         self.z += K[1] * y
         self.th = wrap(self.th + K[2] * y)
+        # ---- 修正量限速（见 MAX_CORR_* 的注释）----
+        ax, az, ath = getattr(self, "_anchor", (self.x, self.z, self.th))
+        dx, dz = self.x - ax, self.z - az
+        dmag = math.hypot(dx, dz)
+        if dmag > self.MAX_CORR_M:
+            k = self.MAX_CORR_M / dmag
+            self.x, self.z = ax + dx * k, az + dz * k
+        dth = wrap(self.th - ath)
+        if abs(dth) > self.MAX_CORR_RAD:
+            self.th = wrap(ath + math.copysign(self.MAX_CORR_RAD, dth))
         for i in range(3):
             for j in range(3):
                 self.Pm[i][j] -= K[i] * HP[j]
         self.n_acc += 1
+        self._note(1)
         return True
+
+    # ---------------------------------------------------------------- 健康度
+    def _note(self, ok):
+        self._win.append(ok)
+        if len(self._win) > 240:              # 约 1 s x 3 路
+            del self._win[:-240]
+
+    def reject_rate(self):
+        """最近一段时间 ToF 新息被门限打掉的比例。
+
+        持续接近 1 意味着【当前位姿假设解释不了任何一路观测】。
+        矩形场地 + 两侧向一后向的布置，存在把位姿收敛到"镜像解"的可能：
+        一旦落进去，每一路新息都超门限被丢弃，EKF 反而【再也拉不回来】——
+        门限本来是防打到物块的，这时候变成了自锁。所以必须有独立的发散检测。
+        """
+        if len(self._win) < 60:
+            return 0.0
+        return 1.0 - sum(self._win) / float(len(self._win))
+
+    def reset_to(self, x, z, th, sig_xy=0.05, sig_th=math.radians(6)):
+        self.x, self.z, self.th = x, z, wrap(th)
+        self.Pm = [[sig_xy ** 2, 0, 0], [0, sig_xy ** 2, 0], [0, 0, sig_th ** 2]]
+        self._win = []
+
+    def fit_error(self, pose, samples):
+        """给定候选位姿和一串"(相对转角, 三路读数)"，返回残差平方和。
+
+        samples 是原地转一圈时记的：转角来自陀螺（与位姿无关），读数是原始 ToF。
+        所以这是一个【不依赖任何先验】的全局定位，跟开机时在哪没关系。
+        """
+        x, z, th0 = pose
+        tot, n = 0.0, 0
+        for dth, meas in samples:
+            p = (x, z, th0 + dth)
+            for name, m in meas.items():
+                if m is None:
+                    continue
+                e = self.expected(name, p)
+                if e is None:
+                    tot += 1.0
+                else:
+                    tot += min(1.0, (e[0] - m) ** 2)
+                n += 1
+        return tot / max(1, n)
 
     # ---------------------------------------------------------------- 对外
     def pose(self):

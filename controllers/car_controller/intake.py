@@ -1,23 +1,36 @@
 # -*- coding: utf-8 -*-
-"""进料闭环：拨轮 + 铲板协同，全程看【舵机负载】而不是盲扫定时。
+"""进料子流程：铲板放下 -> 拨轮转到 0° -> 连续负转一整圈。
 
-【上一版为什么不行】
-拨轮是"摆到 -140°，等到位或超时，再摆回来"，重复两次。它不知道：
-碰到物块没有、物块被推动了没有、有没有卡住、力有没有超额定。
-物块只有 10 g，力大了打飞、力小了推不动，中间的窗口靠盲扫撞不上。
+【动作序列（用户 2026-08-16 定的，逐条对过 CAD 几何）】
+    ① 铲板放到 0°（落下位），拨轮从停放角 -60° 【正转】到 0°
+       —— 空载抬手，叶尖从离地 10 mm 抬到 82 mm，从物块上方越过去，落在物块【前方】
+    ② 拨轮从 0° 【连续负转半圈到 -180°】：叶片自上而下扫过物块，
+       把它沿铲板推过 21.7 mm 进舱门槛。叶尖终点 x=0.1321，已越过门槛 2.9 mm
+    ③ 拨轮【继续负转半圈到 -360°(≡0°)】：叶片从舱口里带出来、抬到 82 mm 高，
+       卸料通道全开。这一步不是可选项 —— 叶片停在 -180° 就正堵在舱口，
+       下一个物块进不来，推板也推不出去
 
-【这一版怎么判】
-舵机负载 = 唯一能观测到的"机构在受力"的信号（实机上就是总线舵机回读的负载值）。
-  · 负载 < TOUCH：叶片还在空气里 -> 可以快扫，省时间
-  · 负载越过 TOUCH：碰到东西了 -> 记下角度（这就是物块所在的相位），降速慢推
-  · 负载逼近 LIMIT（额定的 85%）：**主动退让 8°、等 0.2 s、再用一半速度试**
-    —— 绝不硬顶。真车上硬顶就是堵转烧舵机，这是你定的硬约束。
-  · 退让 3 次还过不去：判卡料，抬铲板换一个高度重试；再不行就放弃这一个，整局继续。
+【上一版错在哪（这多半就是"叶片碰到了物块、物块没走掉"的真因）】
+上一版把拨轮当【往复摆臂】：限位 (-165°, 0°)，扫到 -140° 再正转摆回停放角。
+-140° 时叶尖在 x=0.1514，比门槛 0.1350 还靠前 16.4 mm —— 物块只是被顶到舱口边上，
+**还没进去**；紧接着叶片正转回来，等于又把它扒拉出来。
+八轮实验换叶片形状、换摩擦、换时序都没用，因为改的都不是这件事。
 
-【为什么"抬铲板换高度"是有物理依据的重试，不是乱试】
-铲板绕 (128.8, 2.5) 转，抬 φ 度时前坡的倾角跟着变。物块爬不上去的判据是
+【为什么全程还要看舵机负载】
+物块只有 10 g，力大了打飞、力小了推不动。舵机负载是实机上唯一能观测到
+"机构在受力"的量（总线舵机回读）。判据：
+  · < TOUCH(0.020 N·m)：叶片在空气里 -> 快扫省时间
+  · 越过 TOUCH：碰到了 -> 记下相位，降速慢推
+  · 逼近 LIMIT(额定 85%)：**退让 8°、等 0.2 s、半速再试**，绝不硬顶（硬顶就是堵转烧舵机）
+  · 退让 3 次过不去：判卡料，换一个铲板抬角重试
+
+【为什么"换铲板抬角"是有物理依据的重试，不是碰运气】
+铲板绕 (128.8, 2.5) 转，抬 φ 度前坡倾角就变。物块爬不上去的判据是
     θ_坡 > arctan(μ_地) − arctan(μ_铲)
-换一个 φ 就换了 θ_坡，是在【改变判据本身】，不是在碰运气。
+换 φ 是在【改判据本身】。注意主流程按用户的序列【铲板不抬】，抬角只在重试时用。
+
+【多圈计数】关节是连续旋转的，指令角会一直往负走（10 个物块 = -10 圈）。
+实机 STS3032 舵机模式只有 1 圈，**必须走电机模式 + 多圈计数** —— 这条已在 A 组清单里。
 """
 from __future__ import annotations
 
@@ -28,20 +41,32 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 import car_params as P                                       # noqa: E402
 
+TWO_PI = 2 * math.pi
+
 
 class Intake:
     RATE = 1.2                   # 叶片指令角速度上限 (rad/s)，碰到东西后减半
     BACK_OFF = math.radians(8)
-    LIFTS = (P.SCOOP_LIFT, P.SCOOP_LIFT * 0.5, P.SCOOP_LIFT * 1.4)   # 重试时换的三个铲板角
+    LIFTS = (0.0, P.SCOOP_LIFT * 0.5, P.SCOOP_LIFT)   # 主流程铲板不抬；重试才换角
 
     def __init__(self, hal, log):
         self.h = hal
         self.log = log
+        self.base = 0.0          # 当前这一圈的零位（每完成一圈减 2π）
         self.reset()
+
+    # ---------------------------------------------------------------- 角度
+    def park_angle(self):
+        """搜索/接近时的停放角（叶片在相机视场之外）。"""
+        return self.base + P.PADDLE_PARK
+
+    def open_angle(self):
+        """卸料通道全开的角度：叶尖水平朝前、离地 82 mm，高过 25~30 mm 的物块。"""
+        return self.base + P.PADDLE_OPEN
 
     def reset(self):
         self.st = "idle"
-        self.cmd = P.PADDLE_PARK
+        self.cmd = self.park_angle()
         self.t0 = 0.0
         self.tries = 0
         self.yield_n = 0
@@ -54,14 +79,16 @@ class Intake:
         return self.st not in ("idle", "ok", "fail")
 
     def start(self):
+        keep = self.base
         self.reset()
-        self.st = "lower"
+        self.base = keep
+        self.st = "ready"
         self.t0 = self.h.t
-        self.log(self.h.t, "进料开始：铲板落到 0°，拨轮从停放角 %.0f° 起扫"
-                 % math.degrees(P.PADDLE_PARK))
+        self.log(self.h.t, "②-3 收纳：铲板放下 -> 拨轮抬到 0° -> 负转整圈"
+                           "（半圈扫入 + 半圈开口）")
 
     # ------------------------------------------------------------------
-    def _move_paddle(self, target, dt):
+    def _move_paddle(self, target, dt, tol=math.radians(4)):
         """把叶片指令以限定角速度推向 target，返回是否已到位。"""
         rate = self.RATE * (0.5 if self.slow else 1.0)
         step = rate * dt
@@ -70,73 +97,81 @@ class Intake:
         else:
             self.cmd += step * (1 if target > self.cmd else -1)
         self.h.servo("paddle", self.cmd, speed=P.PADDLE_W_MAX)
-        return abs(self.h.servo_pos("paddle") - target) < math.radians(3)
+        return abs(self.h.servo_pos("paddle") - target) < tol
+
+    def _guard(self, load, t):
+        """负载保护。返回 True 表示已经切到退让状态，调用方应立刻 return。"""
+        # 【先记"碰到了"，再判"超限"】——顺序反了的话，负载一步就从空载跳过额定上限时
+        # touch_ang 永远是 None，后面会把明明顶住了的一轮报成"没碰到物块"。
+        # 走查里重载那一组就是这么被报错的。
+        if self.touch_ang is None and load > P.INTAKE_TORQUE_TOUCH:
+            self.touch_ang = self.h.servo_pos("paddle") - self.base
+            self.slow = True
+            self.log(t, "叶片在 %.0f° 碰到物块（负载 %.3f N·m = %.0f%% 额定），转慢推"
+                     % (math.degrees(self.touch_ang), load, 100 * load / P.SERVO_RATED_NM))
+        if load > P.INTAKE_TORQUE_LIMIT:
+            self.st, self.t0 = "yield", t
+            self.log(t, "负载 %.3f N·m = %.0f%% 额定，退让 %.0f°（绝不硬顶）"
+                     % (load, 100 * load / P.SERVO_RATED_NM, math.degrees(self.BACK_OFF)))
+            return True
+        return False
 
     def run(self):
         h, t, dt = self.h, self.h.t, self.h.dt
         load = h.servo_load("paddle")
 
-        if self.st == "lower":
-            h.servo("scoop", 0.0, speed=P.SCOOP_W_MAX)
-            self._move_paddle(P.PADDLE_PARK, dt)
-            if abs(h.servo_pos("scoop")) < math.radians(2) or t - self.t0 > 1.5:
+        # ---------- ① 铲板放下 + 拨轮抬到 0° ----------
+        if self.st == "ready":
+            lift = self.LIFTS[min(self.tries, len(self.LIFTS) - 1)]
+            h.servo("scoop", lift, speed=P.SCOOP_W_MAX)
+            at_paddle = self._move_paddle(self.base + P.PADDLE_OPEN, dt)
+            at_scoop = abs(h.servo_pos("scoop") - lift) < math.radians(3)
+            if (at_paddle and at_scoop) or t - self.t0 > 3.0:
                 self.st, self.t0 = "sweep", t
                 self.slow = False
                 self.touch_ang = None
                 self.yield_n = 0
 
+        # ---------- ② 负转半圈，把物块扫进舱 ----------
         elif self.st == "sweep":
-            # 还没碰到就快扫；碰到就降速慢推
-            if self.touch_ang is None and load > P.INTAKE_TORQUE_TOUCH:
-                self.touch_ang = h.servo_pos("paddle")
-                self.slow = True
-                self.log(t, "叶片在 %.0f° 碰到东西（负载 %.3f N·m = %.0f%% 额定），转慢推"
-                         % (math.degrees(self.touch_ang), load, 100 * load / P.SERVO_RATED_NM))
-            if load > P.INTAKE_TORQUE_LIMIT:
-                self.st, self.t0 = "yield", t
-                self.log(t, "负载 %.3f N·m 逼近额定上限，退让 %.0f°（绝不硬顶）"
-                         % (load, math.degrees(self.BACK_OFF)))
+            if self._guard(load, t):
                 return
-            if self._move_paddle(P.INTAKE_SWEEP_LO, dt) or t - self.t0 > 6.0:
-                self.st, self.t0 = "lift", t
+            if self._move_paddle(self.base + P.PADDLE_SWEEP_IN, dt) or t - self.t0 > 8.0:
+                self.log(t, "半圈扫入完成（叶尖已越过门槛 2.9 mm）")
+                self.st, self.t0 = "open", t
+                self.slow = False
 
+        # ---------- ③ 再负转半圈，把叶片带出舱口 ----------
+        elif self.st == "open":
+            if self._guard(load, t):
+                return
+            if self._move_paddle(self.base + P.PADDLE_TURN, dt) or t - self.t0 > 6.0:
+                self.base += P.PADDLE_TURN            # 这一圈走完，零位跟着挪
+                self.cmd = self.base + P.PADDLE_OPEN
+                self.st, self.t0 = "verify", t
+                self.log(t, "整圈完成，叶尖抬到 82 mm，卸料通道全开")
+
+        # ---------- 负载超限：退让，绝不硬顶 ----------
         elif self.st == "yield":
-            self._move_paddle(min(P.PADDLE_RANGE[1], self.cmd + self.BACK_OFF), dt)
+            self._move_paddle(self.cmd + self.BACK_OFF, dt)   # 正转让开
             if t - self.t0 > 0.35:
                 self.yield_n += 1
                 self.slow = True
                 if self.yield_n >= 3:
                     self.log(t, "退让 3 次仍过不去，判卡料")
-                    self.st, self.t0 = "retry", t
+                    self.st, self.t0 = "verify", t
                 else:
-                    self.st, self.t0 = "sweep", t
+                    # 回到刚才那一段继续（还没到 -180° 就继续扫，否则继续开口）
+                    back = "sweep" if self.cmd > self.base + P.PADDLE_SWEEP_IN else "open"
+                    self.st, self.t0 = back, t
 
-        elif self.st == "lift":
-            # 抬铲板把物块送过门槛（门槛离地 21.7 mm），再补一次扫
-            lift = self.LIFTS[min(self.tries, len(self.LIFTS) - 1)]
-            h.servo("scoop", lift, speed=P.SCOOP_W_MAX)
-            if h.servo_pos("scoop") > lift * 0.85 or t - self.t0 > 2.5:
-                self.st, self.t0 = "sweep_in", t
-                self.slow = True
-
-        elif self.st == "sweep_in":
-            if load > P.INTAKE_TORQUE_LIMIT:
-                self.st, self.t0 = "yield", t
-                return
-            if self._move_paddle(P.INTAKE_SWEEP_LO, dt) or t - self.t0 > 4.0:
-                self.st, self.t0 = "recover", t
-
-        elif self.st == "recover":
-            h.servo("scoop", 0.0, speed=P.SCOOP_W_MAX)
-            self._move_paddle(P.PADDLE_PARK, dt)
-            if t - self.t0 > 1.6:
-                self.st, self.t0 = "verify", t
-
+        # ---------- ④ 复核 ----------
         elif self.st == "verify":
-            # 判据两条，取【与】：
-            #   ① 这一轮碰到过，且扫到底时负载已落回空载（力矩链路说它被推走了）
+            # 判据两条取【与】：
+            #   ① 这一轮碰到过，且现在负载已落回空载（力矩链路说它被推走了）
             #   ② 相机复核：车头 0.35 m 内已经没有色块（视觉链路说它不在原地了）
             # 两条失效模式互不相关 —— 力矩会被卡料骗、视觉会被遮挡骗，一起看才可信。
+            h.servo("scoop", 0.0, speed=P.SCOOP_W_MAX)
             if self.vision_gone is None:
                 return                      # 等 Auto 把相机复核结果填进来
             ok = (self.touch_ang is not None and load < P.INTAKE_TORQUE_TOUCH
@@ -146,14 +181,21 @@ class Intake:
                 self.done_ok = True
                 self.st = "ok"
                 self.log(t, "进料成功（第 %d 次尝试）" % self.tries)
+            elif self.touch_ang is None:
+                # 整圈扫下来一次都没碰到 = 车头前面【根本没有东西】，
+                # 换铲板抬角是白搭（抬角改的是"爬不爬得上斜面"，不是"有没有东西"）。
+                # 立刻收手，让上层重新接近/重新识别，省下两整圈的时间。
+                self.st = "fail"
+                self.log(t, "整圈扫完一次都没碰到东西 —— 物块不在这儿，不再换角度空试，"
+                            "交回上层重新接近")
             elif self.tries >= P.INTAKE_MAX_RETRY:
                 self.st = "fail"
                 self.log(t, "试了 %d 次仍未成功，放弃这一个，整局继续" % self.tries)
             else:
-                self.log(t, "第 %d 次未成功（%s），换铲板角度 %.0f° 重试"
+                self.log(t, "第 %d 次未成功（%s），换铲板抬角 %.0f° 重试"
                          % (self.tries, "没碰到物块" if self.touch_ang is None else "物块没走掉",
                             math.degrees(self.LIFTS[min(self.tries, len(self.LIFTS) - 1)])))
-                self.st, self.t0 = "lower", t
+                self.st, self.t0 = "ready", t
                 self.slow = False
                 self.touch_ang = None
                 self.yield_n = 0
