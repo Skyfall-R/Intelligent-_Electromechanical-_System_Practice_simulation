@@ -15,3 +15,5 @@ __pycache__/
 # 只能 mv 不能删的中转目录（device_bash 无删除权限），不进版本库
 _to_delete/
 results/drivecal.csv
+results/truth.csv
+results/probe_marks.csv

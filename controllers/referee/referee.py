@@ -219,8 +219,17 @@ class Referee:
     # ---------------------------------------------------------------- 主循环
     def run(self):
         prog = os.path.join(RESULTS, "route_progress.txt")
+        # 真值轨迹。**只有裁判写，车永远不读** —— 用来事后核对"指令让车往哪走、
+        # 车实际往哪走"。麦轮辊子方向对不对，只有这份数据能一锤定音。
+        truth = open(os.path.join(RESULTS, "truth.csv"), "w", encoding="utf-8", buffering=1)
+        truth.write("t,x,z,yaw_deg\n")
+        nxt_truth = 0.0
         while self.sv.step(STEP_MS) != -1:
             self.t += STEP_MS / 1000.0
+            if self.t >= nxt_truth:
+                nxt_truth = self.t + 0.05
+                fx, fz, fyaw = self._car_frame()
+                truth.write("%.3f,%.5f,%.5f,%.3f\n" % (self.t, fx, fz, math.degrees(fyaw)))
             for i, b in enumerate(self.blocks):
                 if not b["in_bin"] and self.in_bin(b):
                     b["in_bin"] = True

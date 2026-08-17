@@ -1,13 +1,14 @@
 ﻿# 无头运行 Webots，日志写到 results\headless\<Tag>.log（UTF-8）。
 # 用法：
-#   .\run_headless.ps1 -Mode rig                  # 机构工装（默认）
-#   .\run_headless.ps1 -Mode drivecal             # 底盘标定
+#   .\run_headless.ps1 -Mode probe -Blocks 0      # 【先跑这个】开环探针：只测"指令 vs 真实运动"
+#   .\run_headless.ps1 -Mode rig                  # 机构工装
+#   .\run_headless.ps1 -Mode drivecal             # 底盘标定（要底盘先能走）
 #   .\run_headless.ps1 -Mode rig -Scenario random -Blocks 6 -Seed 3
 #
 # ⚠ 相机：--no-rendering 下 Camera 可能拿不到图。要验证视觉那一路请去掉 -Headless
 #    （开窗口跑），或者用 启动Webots演示.bat。rig / drivecal 不用相机，无所谓。
 param(
-    [string]$Mode     = "auto",      # auto | patrol | rig | drivecal
+    [string]$Mode     = "auto",      # auto | probe | patrol | rig | drivecal
     [string]$Scenario = "random",    # random（10 个随机投放）| rig（车头前定点摆料）
     [int]$Blocks      = 10,
     [int]$Cycles      = 10,
