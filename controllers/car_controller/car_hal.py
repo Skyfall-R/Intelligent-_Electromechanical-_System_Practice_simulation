@@ -42,11 +42,13 @@ WHEELS = ("front left", "front right", "rear left", "rear right")
 # frictionRotation 必须成套，改一个就要改另一个。
 _A, _B = P.WHEELBASE / 2, P.TRACK / 2
 _L = _A + _B
-_IK = {                       # (vx 系数, vy 系数, wz 系数)，vy>0 = 向左平移
-    "front left":  (1.0, +1.0, -_L),
-    "front right": (1.0, -1.0, +_L),
-    "rear left":   (1.0, -1.0, -_L),
-    "rear right":  (1.0, +1.0, +_L),
+# (vx 系数, vy 系数, wz 系数)。vy>0 = 向左平移（车体 -Z）。
+# vy 那一列的符号同样是按无滑移解校核过的：上一版写反了，vy>0 实际是往右走。
+_IK = {
+    "front left":  (1.0, -1.0, -_L),
+    "front right": (1.0, +1.0, +_L),
+    "rear left":   (1.0, +1.0, -_L),
+    "rear right":  (1.0, -1.0, +_L),
 }
 
 

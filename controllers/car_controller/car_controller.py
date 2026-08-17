@@ -382,11 +382,14 @@ class Auto:
 
         # 卡死看门狗：位姿 6 s 内没动过就强制脱离。任何"等条件"的状态都必须有这一层，
         # 否则一旦顶住就永远等下去（交接文档里点名的第一类坑）。
-        px, pz, _ = self.loc.pose()
+        px, pz, pth = self.loc.pose()
         if not hasattr(self, "_jx"):
-            self._jx, self._jt = (px, pz), t
-        if math.hypot(px - self._jx[0], pz - self._jx[1]) > self.JAM_MM:
-            self._jx, self._jt = (px, pz), t
+            self._jx, self._jt, self._jth = (px, pz), t, pth
+        # 原地转的时候位置本来就不变，只看 x,z 会把合法的转向判成卡住（上一版就是）。
+        # 所以位移和转角任一有进展都算在动。
+        if (math.hypot(px - self._jx[0], pz - self._jx[1]) > self.JAM_MM
+                or abs(wrap_pi(pth - self._jth)) > math.radians(12)):
+            self._jx, self._jt, self._jth = (px, pz), t, pth
         elif t - self._jt > self.JAM_S and self.st not in ("evade", "intake", "unload"):
             log(t, "位姿 %.0f s 内只动了 <%.0f mm，判定卡住，强制脱离"
                 % (self.JAM_S, self.JAM_MM * 1000))
@@ -445,6 +448,16 @@ class Auto:
                 self.entered = True
                 self.intake.start()
             self.intake.run()
+            if self.intake.st == "verify" and not getattr(self, "_vfed", False):
+                self._vfed = True
+                det = self.eye.detect()
+                if det is not None:
+                    near = [d for d in det if d[4] < 0.35]
+                    self.intake.vision_gone = (len(near) == 0)
+                    log(t, "视觉复核：车头 0.35 m 内还有 %d 个色块 -> %s"
+                        % (len(near), "物块已进去" if not near else "还在原地"))
+            if self.intake.st != "verify":
+                self._vfed = False
             if not self.intake.busy():
                 if self.intake.done_ok:
                     self.got += 1

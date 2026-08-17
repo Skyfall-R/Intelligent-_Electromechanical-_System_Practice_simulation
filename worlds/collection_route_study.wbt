@@ -12,16 +12,16 @@ WorldInfo {
   # 关掉自动休眠：仓内静止物块被 ODE 冻结后，推板推它时不会及时唤醒。
   physicsDisableTime 0
   contactProperties [
-  ContactProperties { material1 "wheel-fl" material2 "floor" coulombFriction [ 1, 0.05 ] frictionRotation -0.785398 0 rollingFriction 0.003 0 0.003 bounce 0 bounceVelocity 0 softCFM 0.00005 softERP 0.5 }
+  ContactProperties { material1 "wheel-fl" material2 "floor" coulombFriction [ 1, 0.05 ] frictionRotation 0.785398 0 rollingFriction 0.003 0 0.003 bounce 0 bounceVelocity 0 softCFM 0.00005 softERP 0.5 }
   ContactProperties { material1 "wheel-fl" material2 "zone" coulombFriction [ 0.6 ] bounce 0 bounceVelocity 0 softCFM 0.00005 softERP 0.5 }
   ContactProperties { material1 "wheel-fl" material2 "wall" coulombFriction [ 0.5 ] bounce 0 bounceVelocity 0 softCFM 0.00005 softERP 0.5 }
-  ContactProperties { material1 "wheel-fr" material2 "floor" coulombFriction [ 1, 0.05 ] frictionRotation 0.785398 0 rollingFriction 0.003 0 0.003 bounce 0 bounceVelocity 0 softCFM 0.00005 softERP 0.5 }
+  ContactProperties { material1 "wheel-fr" material2 "floor" coulombFriction [ 1, 0.05 ] frictionRotation -0.785398 0 rollingFriction 0.003 0 0.003 bounce 0 bounceVelocity 0 softCFM 0.00005 softERP 0.5 }
   ContactProperties { material1 "wheel-fr" material2 "zone" coulombFriction [ 0.6 ] bounce 0 bounceVelocity 0 softCFM 0.00005 softERP 0.5 }
   ContactProperties { material1 "wheel-fr" material2 "wall" coulombFriction [ 0.5 ] bounce 0 bounceVelocity 0 softCFM 0.00005 softERP 0.5 }
-  ContactProperties { material1 "wheel-rl" material2 "floor" coulombFriction [ 1, 0.05 ] frictionRotation 0.785398 0 rollingFriction 0.003 0 0.003 bounce 0 bounceVelocity 0 softCFM 0.00005 softERP 0.5 }
+  ContactProperties { material1 "wheel-rl" material2 "floor" coulombFriction [ 1, 0.05 ] frictionRotation -0.785398 0 rollingFriction 0.003 0 0.003 bounce 0 bounceVelocity 0 softCFM 0.00005 softERP 0.5 }
   ContactProperties { material1 "wheel-rl" material2 "zone" coulombFriction [ 0.6 ] bounce 0 bounceVelocity 0 softCFM 0.00005 softERP 0.5 }
   ContactProperties { material1 "wheel-rl" material2 "wall" coulombFriction [ 0.5 ] bounce 0 bounceVelocity 0 softCFM 0.00005 softERP 0.5 }
-  ContactProperties { material1 "wheel-rr" material2 "floor" coulombFriction [ 1, 0.05 ] frictionRotation -0.785398 0 rollingFriction 0.003 0 0.003 bounce 0 bounceVelocity 0 softCFM 0.00005 softERP 0.5 }
+  ContactProperties { material1 "wheel-rr" material2 "floor" coulombFriction [ 1, 0.05 ] frictionRotation 0.785398 0 rollingFriction 0.003 0 0.003 bounce 0 bounceVelocity 0 softCFM 0.00005 softERP 0.5 }
   ContactProperties { material1 "wheel-rr" material2 "zone" coulombFriction [ 0.6 ] bounce 0 bounceVelocity 0 softCFM 0.00005 softERP 0.5 }
   ContactProperties { material1 "wheel-rr" material2 "wall" coulombFriction [ 0.5 ] bounce 0 bounceVelocity 0 softCFM 0.00005 softERP 0.5 }
   ContactProperties { material1 "body" material2 "floor" coulombFriction [ 0.30 ] bounce 0 bounceVelocity 0 softCFM 0.00005 softERP 0.5 }

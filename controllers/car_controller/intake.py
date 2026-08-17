@@ -48,6 +48,7 @@ class Intake:
         self.touch_ang = None
         self.slow = False
         self.done_ok = False
+        self.vision_gone = None      # 由 Auto 用相机复核后填：True=车头前已经没有色块了
 
     def busy(self):
         return self.st not in ("idle", "ok", "fail")
@@ -132,9 +133,14 @@ class Intake:
                 self.st, self.t0 = "verify", t
 
         elif self.st == "verify":
-            # 判据：这一轮里【碰到过】而且【最后一段扫到底时负载已经落回空载】
-            #      = 东西被推走了。碰都没碰到 -> 位置没对准，退回去重新接近。
-            ok = self.touch_ang is not None and load < P.INTAKE_TORQUE_TOUCH
+            # 判据两条，取【与】：
+            #   ① 这一轮碰到过，且扫到底时负载已落回空载（力矩链路说它被推走了）
+            #   ② 相机复核：车头 0.35 m 内已经没有色块（视觉链路说它不在原地了）
+            # 两条失效模式互不相关 —— 力矩会被卡料骗、视觉会被遮挡骗，一起看才可信。
+            if self.vision_gone is None:
+                return                      # 等 Auto 把相机复核结果填进来
+            ok = (self.touch_ang is not None and load < P.INTAKE_TORQUE_TOUCH
+                  and self.vision_gone)
             self.tries += 1
             if ok:
                 self.done_ok = True
@@ -151,3 +157,4 @@ class Intake:
                 self.slow = False
                 self.touch_ang = None
                 self.yield_n = 0
+                self.vision_gone = None
