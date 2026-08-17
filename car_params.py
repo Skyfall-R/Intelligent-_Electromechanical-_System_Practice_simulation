@@ -159,6 +159,10 @@ SCOOP_ANGLE_CAD = 0.0            # CAD 姿态定义为 0（= 落下位）
 SCOOP_SPRING = 0.45
 SCOOP_DAMPING = 0.02
 SCOOP_HUB_R = 0.005
+# 【进料时的配合抬角】铲板和拨轮是配合工作的：叶片过 -90°、物块被拨上铲板之后，
+# 铲板同步抬这么多，把斜面转陡、物块往舱里送得更深，也给叶片退回让出通道。
+# 比卸货用的 SCOOP_LIFT 小 —— 抬满会把物块顶到舱顶。
+SCOOP_ASSIST = radians(12.0)
 SCOOP_LIFT = radians(30.0)       # 抬起角（待整局标定）
 SCOOP_RANGE = (radians(-2.0), radians(45.0))
 

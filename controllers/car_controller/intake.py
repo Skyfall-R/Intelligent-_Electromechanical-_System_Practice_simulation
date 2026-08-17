@@ -6,6 +6,12 @@
        —— 空载抬手，叶尖从离地 10 mm 抬到 82 mm，从物块上方越过去，落在物块【前方】
     ② 拨轮从 0° 【连续负转半圈到 -180°】：叶片自上而下扫过物块，
        把它沿铲板推过 21.7 mm 进舱门槛。叶尖终点 x=0.1321，已越过门槛 2.9 mm
+    ②b 扫到一半（叶片过 -90°，物块已经被拨上铲板）时，**铲板同步向上旋转一点**。
+       这是用户 2026-08-17 明确的机构意图：铲板和拨轮是【配合着工作】的，不是各干各的。
+       抬铲板把斜面转陡、把物块往舱里送得更深，实测意义在于：
+       上一版铲板全程不动，物块只被顶到舱口边上，叶片退回时又刮到它，
+       负载从 86% 一路冲到 98% 额定、连退让三次判卡料 —— 就卡在这儿。
+
     ③ 拨轮【原路退回 0°】：叶片从舱口里退出来、抬到 82 mm 高，卸料通道全开。
        这一步不是可选项 —— 叶片停在 -180° 就正堵在舱口，下一个物块进不来、推板也推不出去。
        退回不会把物块扒出来：叶尖最靠里只到 x=0.1321（伸进舱 2.9 mm），
@@ -75,6 +81,7 @@ class Intake:
         self.touch_ang = None
         self.slow = False
         self.done_ok = False
+        self.assist = 0.0
         self.vision_gone = None      # 由 Auto 用相机复核后填：True=车头前已经没有色块了
 
     def busy(self):
@@ -134,10 +141,18 @@ class Intake:
                 self.touch_ang = None
                 self.yield_n = 0
 
-        # ---------- ② 负转半圈，把物块扫进舱 ----------
+        # ---------- ② 负转半圈，把物块扫进舱（后半段铲板同步上抬）----------
         elif self.st == "sweep":
             if self._guard(load, t):
                 return
+            # 【铲板与拨轮配合】叶片过 -90° 之后，物块已经被拨上铲板，
+            # 这时铲板按扫掠进度线性抬起，把物块顺着斜面往舱里送深一点。
+            # 抬到 SCOOP_ASSIST（比卸货用的 SCOOP_LIFT 小），不用抬满。
+            ang = self.h.servo_pos("paddle")
+            if ang < math.radians(-90):
+                k = min(1.0, (math.radians(-90) - ang) / math.radians(90))
+                self.assist = P.SCOOP_ASSIST * k
+                h.servo("scoop", self.assist, speed=P.SCOOP_W_MAX)
             if self._move_paddle(P.PADDLE_SWEEP_IN, dt) or t - self.t0 > 8.0:
                 self.log(t, "半圈扫入完成（叶尖已越过门槛 2.9 mm）")
                 self.st, self.t0 = "open", t
@@ -147,6 +162,13 @@ class Intake:
         elif self.st == "open":
             if self._guard(load, t):
                 return
+            # 铲板【保持抬起】直到叶片退过 -140°（叶尖降到物块顶面高度的那一段），
+            # 让开之后再落下。先落下再退，等于把刚送进去的物块又放回叶片的路上。
+            ang = self.h.servo_pos("paddle")
+            if ang < math.radians(-140):
+                h.servo("scoop", P.SCOOP_ASSIST, speed=P.SCOOP_W_MAX)
+            else:
+                h.servo("scoop", 0.0, speed=P.SCOOP_W_MAX)
             if self._move_paddle(P.PADDLE_OPEN, dt) or t - self.t0 > 6.0:
                 self.st, self.t0 = "verify", t
                 self.log(t, "叶片退回 0°，叶尖抬到 82 mm，卸料通道全开")
