@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""进料子流程离线走查：验证【0° -> -180° -> -360°】这一整圈真的走完了，
+"""进料子流程离线走查：验证【0° -> -180°(扫入) -> 0°(退回开口)】真的走完了，
 以及负载超限时退让、不硬顶。**不验证物理**，只验证动作序列和保护逻辑。
 """
 import math, os, sys
@@ -62,10 +62,11 @@ def run(load_scale, vision_gone, tag):
 
 
 it, lo = run(1.0, True, "正常一轮：负载在额定 37%，一路扫到底")
-assert math.degrees(lo) < -350, "没走完整圈，叶片会堵在舱口：只到 %.0f°" % math.degrees(lo)
+assert math.degrees(lo) < -175, "没扫到 -180°，物块只会顶在舱口边上：只到 %.0f°" % math.degrees(lo)
+assert abs(math.degrees(it.cmd)) < 5, "没退回 0°，叶片会堵在舱口：停在 %.0f°" % math.degrees(it.cmd)
 assert it.done_ok, "正常一轮应当判成功"
-assert abs(it.base + 2 * math.pi) < 1e-6, "整圈走完后零位应当挪 -360°"
-print("  ✓ 整圈走完、零位跟着挪、判成功\n")
+assert math.degrees(P.PADDLE_RANGE[1] - P.PADDLE_RANGE[0]) <= 360, "行程超过一圈了"
+print("  ✓ 扫到 -180°、原路退回 0°、行程在一圈之内、判成功\n")
 
 # 重载 + 相机说物块还在原地：这才是"真卡住"的现实组合
 it2, lo2 = run(3.0, False, "重载一轮：负载 111% 额定，必须退让、不许硬顶")

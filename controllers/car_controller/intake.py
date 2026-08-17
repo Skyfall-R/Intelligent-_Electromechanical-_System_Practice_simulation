@@ -6,9 +6,11 @@
        —— 空载抬手，叶尖从离地 10 mm 抬到 82 mm，从物块上方越过去，落在物块【前方】
     ② 拨轮从 0° 【连续负转半圈到 -180°】：叶片自上而下扫过物块，
        把它沿铲板推过 21.7 mm 进舱门槛。叶尖终点 x=0.1321，已越过门槛 2.9 mm
-    ③ 拨轮【继续负转半圈到 -360°(≡0°)】：叶片从舱口里带出来、抬到 82 mm 高，
-       卸料通道全开。这一步不是可选项 —— 叶片停在 -180° 就正堵在舱口，
-       下一个物块进不来，推板也推不出去
+    ③ 拨轮【原路退回 0°】：叶片从舱口里退出来、抬到 82 mm 高，卸料通道全开。
+       这一步不是可选项 —— 叶片停在 -180° 就正堵在舱口，下一个物块进不来、推板也推不出去。
+       退回不会把物块扒出来：叶尖最靠里只到 x=0.1321（伸进舱 2.9 mm），
+       物块已经落在 x<0.132，两者不相交；退回途中叶尖高度 81.7->53.4 mm，
+       始终高过物块顶面 51.7 mm。整个行程 0°->-180°->0° 在【一圈之内】。
 
 【上一版错在哪（这多半就是"叶片碰到了物块、物块没走掉"的真因）】
 上一版把拨轮当【往复摆臂】：限位 (-165°, 0°)，扫到 -140° 再正转摆回停放角。
@@ -29,8 +31,8 @@
     θ_坡 > arctan(μ_地) − arctan(μ_铲)
 换 φ 是在【改判据本身】。注意主流程按用户的序列【铲板不抬】，抬角只在重试时用。
 
-【多圈计数】关节是连续旋转的，指令角会一直往负走（10 个物块 = -10 圈）。
-实机 STS3032 舵机模式只有 1 圈，**必须走电机模式 + 多圈计数** —— 这条已在 A 组清单里。
+【行程校核】整套动作只用到 [-186°, +6°]，一圈之内，STS3032 位置模式够用。
+（推板不同：推板要转 2.73 圈，那个仍然必须走电机模式 + 多圈计数。）
 """
 from __future__ import annotations
 
@@ -52,17 +54,17 @@ class Intake:
     def __init__(self, hal, log):
         self.h = hal
         self.log = log
-        self.base = 0.0          # 当前这一圈的零位（每完成一圈减 2π）
+        self.base = 0.0          # 行程在一圈之内，不做多圈累加；保留字段免得到处改
         self.reset()
 
     # ---------------------------------------------------------------- 角度
     def park_angle(self):
         """搜索/接近时的停放角（叶片在相机视场之外）。"""
-        return self.base + P.PADDLE_PARK
+        return P.PADDLE_PARK
 
     def open_angle(self):
         """卸料通道全开的角度：叶尖水平朝前、离地 82 mm，高过 25~30 mm 的物块。"""
-        return self.base + P.PADDLE_OPEN
+        return P.PADDLE_OPEN
 
     def reset(self):
         self.st = "idle"
@@ -84,8 +86,8 @@ class Intake:
         self.base = keep
         self.st = "ready"
         self.t0 = self.h.t
-        self.log(self.h.t, "②-3 收纳：铲板放下 -> 拨轮抬到 0° -> 负转整圈"
-                           "（半圈扫入 + 半圈开口）")
+        self.log(self.h.t, "②-3 收纳：铲板放下 -> 拨轮抬到 0° -> 负转到 -180°(扫入) "
+                           "-> 原路退回 0°(开口)")
 
     # ------------------------------------------------------------------
     def _move_paddle(self, target, dt, tol=math.radians(4)):
@@ -105,7 +107,7 @@ class Intake:
         # touch_ang 永远是 None，后面会把明明顶住了的一轮报成"没碰到物块"。
         # 走查里重载那一组就是这么被报错的。
         if self.touch_ang is None and load > P.INTAKE_TORQUE_TOUCH:
-            self.touch_ang = self.h.servo_pos("paddle") - self.base
+            self.touch_ang = self.h.servo_pos("paddle")
             self.slow = True
             self.log(t, "叶片在 %.0f° 碰到物块（负载 %.3f N·m = %.0f%% 额定），转慢推"
                      % (math.degrees(self.touch_ang), load, 100 * load / P.SERVO_RATED_NM))
@@ -124,7 +126,7 @@ class Intake:
         if self.st == "ready":
             lift = self.LIFTS[min(self.tries, len(self.LIFTS) - 1)]
             h.servo("scoop", lift, speed=P.SCOOP_W_MAX)
-            at_paddle = self._move_paddle(self.base + P.PADDLE_OPEN, dt)
+            at_paddle = self._move_paddle(P.PADDLE_OPEN, dt)
             at_scoop = abs(h.servo_pos("scoop") - lift) < math.radians(3)
             if (at_paddle and at_scoop) or t - self.t0 > 3.0:
                 self.st, self.t0 = "sweep", t
@@ -136,24 +138,22 @@ class Intake:
         elif self.st == "sweep":
             if self._guard(load, t):
                 return
-            if self._move_paddle(self.base + P.PADDLE_SWEEP_IN, dt) or t - self.t0 > 8.0:
+            if self._move_paddle(P.PADDLE_SWEEP_IN, dt) or t - self.t0 > 8.0:
                 self.log(t, "半圈扫入完成（叶尖已越过门槛 2.9 mm）")
                 self.st, self.t0 = "open", t
                 self.slow = False
 
-        # ---------- ③ 再负转半圈，把叶片带出舱口 ----------
+        # ---------- ③ 原路退回 0°，把叶片从舱口退出来 ----------
         elif self.st == "open":
             if self._guard(load, t):
                 return
-            if self._move_paddle(self.base + P.PADDLE_TURN, dt) or t - self.t0 > 6.0:
-                self.base += P.PADDLE_TURN            # 这一圈走完，零位跟着挪
-                self.cmd = self.base + P.PADDLE_OPEN
+            if self._move_paddle(P.PADDLE_OPEN, dt) or t - self.t0 > 6.0:
                 self.st, self.t0 = "verify", t
-                self.log(t, "整圈完成，叶尖抬到 82 mm，卸料通道全开")
+                self.log(t, "叶片退回 0°，叶尖抬到 82 mm，卸料通道全开")
 
         # ---------- 负载超限：退让，绝不硬顶 ----------
         elif self.st == "yield":
-            self._move_paddle(self.cmd + self.BACK_OFF, dt)   # 正转让开
+            self._move_paddle(min(P.PADDLE_RANGE[1], self.cmd + self.BACK_OFF), dt)  # 正转让开
             if t - self.t0 > 0.35:
                 self.yield_n += 1
                 self.slow = True
@@ -162,7 +162,7 @@ class Intake:
                     self.st, self.t0 = "verify", t
                 else:
                     # 回到刚才那一段继续（还没到 -180° 就继续扫，否则继续开口）
-                    back = "sweep" if self.cmd > self.base + P.PADDLE_SWEEP_IN else "open"
+                    back = "sweep" if self.cmd > P.PADDLE_SWEEP_IN + math.radians(3) else "open"
                     self.st, self.t0 = back, t
 
         # ---------- ④ 复核 ----------

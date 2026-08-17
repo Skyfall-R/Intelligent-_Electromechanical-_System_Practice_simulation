@@ -572,9 +572,20 @@ def selfcheck():
                    ("铲板前刃", (P.L(X=182.61), P.L(Y=-8.03))),
                    ("铲板驼峰", (P.L(X=141.64), P.L(Y=15.02)))):
         d = math.hypot(pt[0] - ax_, pt[1] - ay)
-        if d < P.PADDLE_BLADE_R1:
-            info.append("叶片扫过%s时需挠曲 %.1f mm（柔性件，设计如此）"
-                        % (nm, (P.PADDLE_BLADE_R1 - d) * 1000))
+        # 只有【行程真的扫得到】的那些点才算数。改成"扫到 -180 再原路退回"之后，
+        # 有的点已经落在行程之外，再报就是虚惊。
+        a_pt = math.atan2(pt[1] - ay, pt[0] - ax_)
+        for k in (-2 * math.pi, 0.0, 2 * math.pi):
+            if P.PADDLE_RANGE[0] <= a_pt + k <= P.PADDLE_RANGE[1]:
+                if d < P.PADDLE_BLADE_R1:
+                    info.append("叶片扫过%s（%.0f°处）时需挠曲 %.1f mm（柔性件，设计如此）"
+                                % (nm, math.degrees(a_pt + k), (P.PADDLE_BLADE_R1 - d) * 1000))
+                break
+        else:
+            if d < P.PADDLE_BLADE_R1:
+                info.append("%s 在扫掠圆内但【不在行程内】(%.0f° 不在 %.0f~%.0f°)，扫不到，不算干涉"
+                            % (nm, math.degrees(a_pt), math.degrees(P.PADDLE_RANGE[0]),
+                               math.degrees(P.PADDLE_RANGE[1])))
     # C-D 推板
     chk(P.PUSHER_HOME_X <= P.BATT_X[1] + 0.004,
         "推板起点 %.1f 没贴到电池仓前脸 %.1f，中间会留死区"
@@ -602,9 +613,10 @@ def selfcheck():
     chk(P.PUSHER_TURNS <= 1.0,
         "推板要转 %.2f 圈，STS3032 舵机模式只有 1 圈 —— 必须走电机模式 + 多圈计数"
         % P.PUSHER_TURNS, hard=False)
-    chk(P.PADDLE_RANGE is not None,
-        "拨轮每收一个物块要整转 1 圈（半圈扫入 + 半圈开口），一整局约 10 圈；"
-        "STS3032 舵机模式只有 1 圈 —— 同样必须走电机模式 + 多圈计数", hard=False)
+    span = math.degrees(P.PADDLE_RANGE[1] - P.PADDLE_RANGE[0])
+    chk(span <= 360.0, "拨轮行程 %.0f° 超过一圈，STS3032 位置模式放不下" % span, hard=False)
+    print("--- 拨轮行程 %.0f°~%.0f°（跨度 %.0f°，一圈之内，位置模式够用）---"
+          % (math.degrees(P.PADDLE_RANGE[0]), math.degrees(P.PADDLE_RANGE[1]), span))
     chk(P.PUSHER_PLATE_Y[0] > P.BIN_FLOOR_FRONT[1],
         "推板下沿低于进舱门槛，推到头会卡住舱底前缘")
     # C-D2 推板不能撞铲板（同一 Robot 内不自碰撞，只能几何保证）
@@ -638,7 +650,7 @@ def selfcheck():
              (P.BIN_ROOF_REAR[1] - P.BIN_FLOOR_REAR[1]) * 1000))
     for m in info:
         print("[设计意图·已按柔性件建模] " + m)
-    A_GROUP = ("推板要转", "拨轮每收一个物块")                 # 仿真已绕过
+    A_GROUP = ("推板要转",)                                   # 仿真已绕过
     a = [m for m in warn if any(k in m for k in A_GROUP)]
     b_ = [m for m in warn if m not in a]
     if b_:

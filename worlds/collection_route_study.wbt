@@ -174,7 +174,7 @@ DEF CAR Robot {
       jointParameters HingeJointParameters { axis 0 0 1 anchor 0.21458 0.05191 0 dampingConstant 0.0004 }
       device [
         RotationalMotor { name "paddle motor" maxVelocity 1.53 acceleration 30
-          maxTorque 0.367749 }
+          maxTorque 0.367749 minPosition -3.246312 maxPosition 0.10472 }
         PositionSensor { name "paddle sensor" }
       ]
       endPoint DEF PADDLE Solid { translation 0.21458 0.05191 0 name "paddle" contactMaterial "blade"
