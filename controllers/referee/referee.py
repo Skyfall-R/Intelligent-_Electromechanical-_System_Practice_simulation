@@ -30,7 +30,7 @@ STEP_MS = 12
 SCENARIO = os.environ.get("SCENARIO", "rig")
 N_BLOCKS = int(os.environ.get("N_BLOCKS", "6"))
 SEED = int(os.environ.get("SEED", "1"))
-BUDGET_S = float(os.environ.get("BUDGET_S", "600"))
+BUDGET_S = float(os.environ.get("BUDGET_S", "240"))
 RESULTS = os.path.join(os.path.dirname(os.path.dirname(
     os.path.dirname(os.path.abspath(__file__)))), "results")
 
@@ -187,6 +187,15 @@ class Referee:
                     fp.write("t=%.1f in_bin=%d delivered=%d stuck=%.1f\n"
                              % (self.t, sum(b["in_bin"] for b in self.blocks),
                                 sum(b["delivered"] for b in self.blocks), self.stuck_t))
+            # 车报完工就收局。这是【裁判读车】，方向单向，不构成对算法的输入。
+            if self.t > 5.0 and int(self.t * 100) % 50 == 0:
+                try:
+                    with open(os.path.join(RESULTS, "car_status.txt"), encoding="utf-8") as fp:
+                        if "state=done" in fp.read():
+                            self.finish("车报告动作序列完成")
+                            return
+                except Exception:
+                    pass
             if self.t >= BUDGET_S:
                 self.finish("时间闸口 %.0f s 到" % BUDGET_S)
                 return

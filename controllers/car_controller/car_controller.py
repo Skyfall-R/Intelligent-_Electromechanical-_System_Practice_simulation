@@ -36,11 +36,31 @@ N_CYCLES = int(os.environ.get("N_CYCLES", "4"))
 
 
 HEARTBEAT_S = 1.0
+RESULTS = os.path.join(os.path.dirname(os.path.dirname(HERE)), "results")
+_LOG = None
 
 
 def log(t, s):
-    print("[CAR %7.2f] %s" % (t, s))
+    global _LOG
+    line = "[CAR %7.2f] %s" % (t, s)
+    print(line)
     sys.stdout.flush()
+    if _LOG is None:
+        try:
+            _LOG = open(os.path.join(RESULTS, "car.log"), "w", encoding="utf-8", buffering=1)
+        except Exception:
+            _LOG = False
+    if _LOG:
+        _LOG.write(line + "\n")
+
+
+def status(state, t):
+    """给裁判看的状态文件。⚠ 单向：车写、裁判读；车【不读】裁判的任何东西。"""
+    try:
+        with open(os.path.join(RESULTS, "car_status.txt"), "w", encoding="utf-8") as fp:
+            fp.write("state=%s t=%.2f\n" % (state, t))
+    except Exception:
+        pass
 
 
 # ==================================================================== 工装
@@ -184,8 +204,11 @@ class Rig:
             h.brake()
             if not self.entered:
                 self.entered = True
-                log(t, "工装结束。" + h.report().replace("\n", "\n            "))
-            return t - self.t0 < 3.0
+                log(t, "工装动作序列跑完。" + h.report().replace("\n", "\n            "))
+                log(t, "现在开始怠速待命 —— 车静止是【正常结束】，不是卡死。")
+            if t - self.t0 > 5.0:
+                self.t0 = t
+                log(t, "怠速中（裁判到闸口会自己收局）")
         return True
 
 
@@ -255,6 +278,7 @@ def main():
     while hal.step():
         if hal.t >= nxt:
             nxt = hal.t + HEARTBEAT_S
+            status(getattr(task, "st", MODE), hal.t)
             rates = hal.wheel_rates()
             odo = sum(hal.wheel_angles().values()) / 4 * P.WHEEL_R
             log(hal.t, "心跳 state=%-6s 里程=%7.3f m 轮速=[%s] rad/s 峰值扭矩=%.4f N·m (%.0f%%额定)"
