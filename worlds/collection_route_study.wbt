@@ -130,7 +130,7 @@ DEF CAR Robot {
     HingeJoint {
       jointParameters HingeJointParameters { axis 0 0 1 anchor 0.1428 -0.00935 0 dampingConstant 0.0008 }
       device [
-        RotationalMotor { name "scoop motor" maxVelocity 2 acceleration 20
+        RotationalMotor { name "scoop motor" maxVelocity 2.04 acceleration 20
           maxTorque 0.367749 minPosition -0.034907 maxPosition 0.785398 }
         PositionSensor { name "scoop sensor" }
       ]
@@ -163,7 +163,7 @@ DEF CAR Robot {
     HingeJoint {
       jointParameters HingeJointParameters { axis 0 0 1 anchor 0.21458 0.05191 0 dampingConstant 0.0004 }
       device [
-        RotationalMotor { name "paddle motor" maxVelocity 1.5 acceleration 30
+        RotationalMotor { name "paddle motor" maxVelocity 1.53 acceleration 30
           maxTorque 0.367749 minPosition -2.879793 maxPosition 0 }
         PositionSensor { name "paddle sensor" }
       ]
@@ -190,7 +190,7 @@ DEF CAR Robot {
     SliderJoint {
       jointParameters JointParameters { axis 1 0 0 minStop -0.002 maxStop 0.142 dampingConstant 0.6 }
       device [
-        LinearMotor { name "pusher motor" maxVelocity 0.116355 maxForce 30.645781 minPosition 0 maxPosition 0.14 }
+        LinearMotor { name "pusher motor" maxVelocity 0.118682 maxForce 30.645781 minPosition 0 maxPosition 0.14 }
         PositionSensor { name "pusher sensor" }
       ]
       endPoint DEF PUSHER Solid { translation -0.0105 0.025865 0 name "pusher" contactMaterial "pusher"

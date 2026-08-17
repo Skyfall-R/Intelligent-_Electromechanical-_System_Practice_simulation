@@ -358,7 +358,7 @@ def build():
       % (f(P.SCOOP_PIVOT[0]), f(P.SCOOP_PIVOT[1])))
     A("      device [")
     A("        RotationalMotor { name \"scoop motor\" maxVelocity %s acceleration 20"
-      % f(P.SCOOP_W_MAX))
+      % f(P.SCOOP_W_MAX * 1.02))
     A("          maxTorque %s minPosition %s maxPosition %s }"
       % (f(P.SERVO_STALL_NM), f(P.SCOOP_RANGE[0]), f(P.SCOOP_RANGE[1])))
     A("        PositionSensor { name \"scoop sensor\" }")
@@ -390,7 +390,7 @@ def build():
       % (f(P.PADDLE_PIVOT[0]), f(P.PADDLE_PIVOT[1])))
     A("      device [")
     A("        RotationalMotor { name \"paddle motor\" maxVelocity %s acceleration 30"
-      % f(P.PADDLE_W_MAX))
+      % f(P.PADDLE_W_MAX * 1.02))
     A("          maxTorque %s minPosition %s maxPosition %s }"
       % (f(P.SERVO_STALL_NM), f(P.PADDLE_RANGE[0]), f(P.PADDLE_RANGE[1])))
     A("        PositionSensor { name \"paddle sensor\" }")
@@ -438,7 +438,7 @@ def build():
       % f(P.PUSHER_STROKE + 0.002))
     A("      device [")
     A("        LinearMotor { name \"pusher motor\" maxVelocity %s maxForce %s minPosition 0 maxPosition %s }"
-      % (f(P.PUSHER_V_MAX), f(P.PUSHER_F_STALL), f(P.PUSHER_STROKE)))
+      % (f(P.PUSHER_V_MAX * 1.02), f(P.PUSHER_F_STALL), f(P.PUSHER_STROKE)))
     A("        PositionSensor { name \"pusher sensor\" }")
     A("      ]")
     A("      endPoint DEF PUSHER Solid { translation %s %s %s name \"pusher\" contactMaterial \"pusher\""
