@@ -79,6 +79,13 @@ class FakeHAL:
     def stall_seconds(self):
         return 0.0
 
+    IMPACT_A = 6.0
+
+    def impact(self):
+        """走查里不模拟撞击（假物理没有接触力）。返回"没撞"，让防撞逻辑能跑通即可。
+        撞击兜底的真实验证只能在 Webots 里做，这里不假装能验。"""
+        return (False, 0.0)
+
     def wheel_angles(self):
         return {w: 0.0 for w in ("front left", "front right", "rear left", "rear right")}
 
@@ -102,6 +109,24 @@ class FakeVision:
     """按真实视场判可见性：远端 1.34 m、近端 0.27 m、水平半视场 35.4 deg。"""
     def __init__(self, hal):
         self.h = hal
+        self.last_ahead = (None, None)
+
+    def clear_ahead(self):
+        """走查里给一个【按真值墙距算】的前方净空，只用来让防撞逻辑跑起来。
+        真实的相机测距（找地-墙交线）只能在 Webots 里验，这里不假装能验。"""
+        h = self.h
+        c, s = math.cos(h.tth), math.sin(h.tth)
+        best = 9.9
+        for axis, val in (("x", -P.ARENA_X / 2), ("x", P.ARENA_X / 2),
+                          ("z", -P.ARENA_Z / 2), ("z", P.ARENA_Z / 2)):
+            d = c if axis == "x" else -s
+            if abs(d) < 1e-6:
+                continue
+            t = ((val - h.tx) if axis == "x" else (val - h.tz)) / d
+            if 0 < t < best:
+                best = t
+        self.last_ahead = (best if best < 1.34 else None, None)
+        return self.last_ahead
 
     def detect(self):
         h = self.h
@@ -125,10 +150,17 @@ class FakeVision:
 class FakeIntake:
     """固定 7 s 一轮，70% 成功。成功就把最近的物块从场上拿掉。"""
     DUR, PSUCC = 7.0, 0.70
+    # 真件 Intake 上的常量，走查里也要有：上层用 Intake.CREEP_MAX 算提前交接距离，
+    # 用 touch_ang 区分"空扫"和"碰到了没收进去"。
+    CREEP_MAX = 0.050
+    CREEP_V = 0.045
+    CREEP_UNTIL = math.radians(-105.0)
 
     def __init__(self, hal, log):
         self.h, self.st, self.done_ok, self.t0 = hal, "idle", False, 0.0
         self.vision_gone = None
+        self.touch_ang = None
+        self.crowded = False
 
     def busy(self):
         return self.st not in ("idle", "ok", "fail")
@@ -139,28 +171,42 @@ class FakeIntake:
     def open_angle(self):
         return P.PADDLE_OPEN
 
-    def start(self):
+    def start(self, low_entry=False):
         self.st, self.t0, self.done_ok = "sweep", self.h.t, False
+        self.touch_ang = None
+        self.low_entry = low_entry
+
+    def reset(self):
+        self.st, self.done_ok, self.vision_gone = "idle", False, None
+        self.touch_ang = None
+
+    def creep_v(self):
+        # 真件在扫入段要边爬边扫（见 Intake.creep_v）。假件按同一节奏给个爬行速度，
+        # 否则走查里的车在进料段完全不动，"顶到物块/顶到墙"这类分支永远测不到。
+        return 0.02 if self.st == "sweep" else 0.0
 
     def run(self):
         if self.st == "sweep" and self.h.t - self.t0 > self.DUR * 0.7:
             self.st = "verify"
         elif self.st == "verify" and self.h.t - self.t0 > self.DUR:
-            ok = rng.random() < self.PSUCC
+            c, s = math.cos(self.h.tth), math.sin(self.h.tth)
+            best, bd = None, 9
+            for b in BLOCKS:
+                if not b[3]:
+                    continue
+                dx, dz = b[1] - self.h.tx, b[2] - self.h.tz
+                bx, bz = dx * c - dz * s, dx * s + dz * c
+                if bx > 0 and math.hypot(bx, bz) < bd:
+                    bd, best = math.hypot(bx, bz), b
+            near = best is not None and bd < 0.45
+            # touch_ang 是真件里"叶片扫的时候负载起来过"的标志。
+            # 走查里就用"车头前 0.45 m 内确实有物块"来代替 ——
+            # 上层拿它区分【空扫】和【碰到了没收进去】，假件不给它，
+            # 每次失败都会被判成幽灵，走查就测不出真实行为了。
+            self.touch_ang = 0.0 if near else None
+            ok = near and rng.random() < self.PSUCC
             if ok:
-                c, s = math.cos(self.h.tth), math.sin(self.h.tth)
-                best, bd = None, 9
-                for b in BLOCKS:
-                    if not b[3]:
-                        continue
-                    dx, dz = b[1] - self.h.tx, b[2] - self.h.tz
-                    bx, bz = dx * c - dz * s, dx * s + dz * c
-                    if bx > 0 and math.hypot(bx, bz) < bd:
-                        bd, best = math.hypot(bx, bz), b
-                if best is not None and bd < 0.45:
-                    best[3] = False
-                else:
-                    ok = False              # 前面根本没东西，判成功就是自欺
+                best[3] = False
             self.done_ok, self.st = ok, "ok" if ok else "fail"
 
 

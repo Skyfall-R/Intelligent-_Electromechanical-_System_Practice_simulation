@@ -32,7 +32,12 @@ MESH_DIR = HERE / "meshes"
 # 定的流程："视觉件可以用 STL/IndexedFaceSet，碰撞体一律用 Box/Cylinder 凸体近似"。
 # 上一版我把视觉件也搭成盒子，结果仿真长得跟你们的 CAD 完全不像。那是我的错。
 # 网格由 tessellate_step.py 从 智能小车.STEP 直接三角化，原点已对齐到各自的关节坐标系。
-USE_MESH = (MESH_DIR / "chassis.stl").exists()
+# 【2026-08-17 这就是"彻底穿模"的原因】meshes/ 里的 STL 是【旧 CAD】三角化出来的，
+# 而 car_params 已经换成新 CAD 的坐标原点（轮轴从 (-14, 11.85) 挪到 (9.7, 11.8)）。
+# 旧网格套新坐标系 = 整车视觉件整体错位 24 mm，车长、车高、轮径全都对不上 ——
+# 你看到的"彻底的穿模"是这个，不是物理引擎的问题（碰撞体一直是对的，只是看不见）。
+# 在把新 STEP 重新三角化之前，一律用凸体盒子当视觉件：看着朴素，但【看到的就是碰到的】。
+USE_MESH = False
 
 
 def mesh(name, color, transparency=0.0):
@@ -129,12 +134,18 @@ def chassis_pieces():
         cc = (c[0], P.BASE_Y[0] + 0.003, c[2])
         out.append((nm, c, 0.0, sz, (sz[0], 0.006, sz[2]), cc, "0.72 0.76 0.80", 0))
     # 2 车厢侧板：碰撞体向【外】加厚，内壁位置不动
+    # 【符号写反过一次，代价很大】原来写的是 zin - sign*BIN_WALL_T，
+    # 对左板(sign=-1) 得到 -0.055+0.004 = -0.051 —— 板子长到【舱内】去了，
+    # 碰撞体再往内加厚 4 mm，内壁实际落在 ±47 mm，舱口净宽从 110 缩到 94 mm。
+    # 而叶片宽 106 mm，于是叶片每一轮扫到 -150.7° 就【被两侧板夹住】，
+    # 出力顶到额定上限也过不去 —— 实测 9 轮进料里堵转 73 次、只成功 1 次，
+    # 我一开始还以为是物块卡住。板子必须往【外】长：内壁位置一点都不能动。
     for sign, nm in ((-1, "左侧板"), (+1, "右侧板")):
         zin = P.BIN_IN_Z[0] if sign < 0 else P.BIN_IN_Z[1]
-        zout = zin - sign * P.BIN_WALL_T
+        zout = zin + sign * P.BIN_WALL_T
         c = (mid(*P.BIN_X), mid(*P.BIN_WALL_Y), mid(zin, zout))
         s = (P.BIN_X[1] - P.BIN_X[0], P.BIN_WALL_Y[1] - P.BIN_WALL_Y[0], P.BIN_WALL_T)
-        cc = (c[0], c[1], zin - sign * 0.004)
+        cc = (c[0], c[1], zin + sign * 0.004)
         out.append((nm, c, 0.0, s, (s[0], s[1], 0.008), cc, "0.85 0.88 0.92", 0.55))
     # 3 舱底（1.82° 前高后低）
     c, a, s = plate(P.BIN_FLOOR_REAR, P.BIN_FLOOR_FRONT, P.BIN_FLOOR_T,
@@ -156,28 +167,29 @@ def chassis_pieces():
     c = (mid(*P.BATT_X), mid(*P.BATT_Y), mid(*P.BATT_Z))
     s = (P.BATT_X[1] - P.BATT_X[0], P.BATT_Y[1] - P.BATT_Y[0], P.BATT_Z[1] - P.BATT_Z[0])
     out.append(("电池仓", c, 0.0, s, s, c, "0.35 0.38 0.45", 0))
-    # 7 前甲板两侧立柱（CAD 支柱，最内侧一对）——挡住物块从侧面跑掉
-    for zc, nm in ((P.L(Z=54.2), "左立柱"), (P.L(Z=207.2), "右立柱")):
-        c = (P.L(X=200.3), P.L(Y=19.6), zc)
-        s = (0.066, 0.057, 0.0194)
+    # 7 前甲板立柱 —— 2026-08-17 新 STEP 重新量：8 根 6x6 方柱，Y -8.9~48.3
+    # （旧版我建错过一次：位置估的，内侧面落在 z=-56.1，凭空在叶片边上造了条 3 mm 的缝，
+    #   横放圆柱滚进去就卡死，害我查了大半天。所以这一版每根都按 STEP 的包络写。）
+    for xc, zc in ((148.7, 9.0), (148.7, 44.5), (195.0, 9.0), (195.0, 44.5),
+                   (146.2, 199.0), (146.2, 234.5), (192.5, 199.0), (192.5, 234.5)):
+        nm = "立柱 x%.0f z%+.0f" % (xc, P.L(Z=zc) * 1000)
+        c = (P.L(X=xc), P.L(Y=19.7), P.L(Z=zc))
+        s = (0.006, 0.0572, 0.006)
         out.append((nm, c, 0.0, s, s, c, "0.55 0.58 0.62", 0))
-    # 8 前甲板顶横梁（CAD 支架 X160.2~240.2, Y48.25~52.25）
-    for zc, nm in ((P.L(Z=25.0), "左横梁"), (P.L(Z=215.0), "右横梁")):
-        c = (P.L(X=200.2), P.L(Y=50.25), zc)
-        s = (0.080, 0.004, 0.050)
+    # 8 前甲板顶横梁（新 STEP：支架 Y48.3~52.3，两侧各一条）
+    for x0, x1, z0, z1, nm in ((132.6, 236.8, 0.0, 50.0, "左横梁"),
+                               (130.1, 234.3, 190.0, 240.0, "右横梁")):
+        c = (P.L(X=(x0 + x1) / 2), P.L(Y=50.3), P.L(Z=(z0 + z1) / 2))
+        s = ((x1 - x0) / 1000.0, 0.004, (z1 - z0) / 1000.0)
         out.append((nm, c, 0.0, s, s, c, "0.55 0.58 0.62", 0))
-    # 9 相机桅杆（CAD openmv支架-接顶板 / -接openmv）
-    out.append(("桅杆", (P.L(X=101.0), P.L(Y=133.0), 0.0), 0.0,
+    # 9 相机桅杆（新 STEP：openmv支架-接顶板 X76~126 Y105.1~211.1 Z95~145）
+    out.append(("桅杆", (P.L(X=101.0), P.L(Y=158.1), P.L(Z=120.0)), 0.0,
                 (0.050, 0.106, 0.050), (0.050, 0.106, 0.050),
-                (P.L(X=101.0), P.L(Y=133.0), 0.0), "0.55 0.16 0.62", 0))
-    # 相机桅杆顶段：视觉网格到离地 246 mm，碰撞体原来只到 204 mm，
-    # 中间 42 mm 是"看得见碰不着"的 —— 车头顶到围挡时相机会从墙里穿过去。
-    out.append(("桅杆顶段", (P.L(X=101.0), P.L(Y=195.0), 0.0), 0.0,
-                (0.050, 0.048, 0.050), (0.050, 0.048, 0.050),
-                (P.L(X=101.0), P.L(Y=195.0), 0.0), "0.55 0.16 0.62", 0))
-    out.append(("相机臂", (P.L(X=137.7), P.L(Y=176.2), 0.0), -0.82,
-                (0.062, 0.012, 0.040), (0.062, 0.012, 0.040),
-                (P.L(X=137.7), P.L(Y=176.2), 0.0), "0.55 0.16 0.62", 0))
+                (P.L(X=101.0), P.L(Y=158.1), P.L(Z=120.0)), "0.55 0.16 0.62", 0))
+    # openmv 本体支架 X112.4~149.4 Y174.6~234 Z100~140
+    out.append(("相机臂", (P.L(X=130.9), P.L(Y=204.3), P.L(Z=120.0)), 0.0,
+                (0.037, 0.059, 0.040), (0.037, 0.059, 0.040),
+                (P.L(X=130.9), P.L(Y=204.3), P.L(Z=120.0)), "0.55 0.16 0.62", 0))
     # 10 电机-联轴器-轮毂：底板边缘到车轮内侧面那 21.6 mm。
     #    上一版没建，看上去就是"轮子和车体之间有一段空气"。
     for sx in (+1, -1):
@@ -215,27 +227,76 @@ def cyl_z(height, radius, subdivision):
 
 
 def scoop_shell(thick=None):
-    """铲板 = 6 块薄板拼的弯壳（上表面 4 段 + 下表面 2 段），坐标相对铰轴。
-    thick=None 用视觉厚度；碰撞体传 SCOOP_T_COL（更厚，只往背离物块的一侧长）。"""
+    """铲板 = 以【拨轮轴】为圆心的同心圆弧（2026-08-17 新构型）。
+
+    用户定的形状：铲板【型面圆弧】的圆心与拨轮轴共点（不是安装点共点）。
+    好处：叶尖半径 82.5、工作面半径 84 -> 间隙【全程恒定 1.5 mm】，
+    叶片一次就能把整块铲板面扫干净，中途不需要抬铲板去躲。
+
+    铲板占的角度区间 -152°~-114° 是按 CAD 型面点反算的（见 car_params 注释），
+    全部在拨轮轴的【后下方】——铲板不伸到车头前面，也不捅进车厢里：
+        -114° x=0.1804 离地  5.0 mm  前刃，贴地接料
+        -133° x=0.1573 离地 20.3 mm  正好到门槛高度
+        -152° x=0.1404 离地 42.3 mm  舱前脸外 0.4 mm，物块在这里脱手落进舱
+    """
     thick = P.SCOOP_T if thick is None else thick
-    px, py = P.SCOOP_PIVOT
-    def rel(Xmm, Ymm):
-        return (P.L(X=Xmm) - px, P.L(Y=Ymm) - py)
-    top = [(rel(121.43, 2.93), rel(126.89, 14.18)),
-           (rel(126.89, 14.18), rel(141.64, 15.02)),
-           (rel(141.64, 15.02), rel(176.70, 1.56)),
-           (rel(176.70, 1.56), rel(182.61, -8.03))]
-    bot = [(rel(121.43, 2.93), rel(149.64, -13.64)),
-           (rel(149.64, -13.64), rel(181.82, -9.19))]
+    R, N = P.SCOOP_ARC_R, 12
+    cx, cy = P.SCOOP_ARC_C                     # 圆心在铲板局部系的位置
+    a0, a1 = P.SCOOP_ARC_SPAN
+    hub = P.PADDLE_PIVOT[1] + P.WHEEL_R        # 拨轮轴离地
     out = []
-    for p0, p1 in top:                      # 板体长在【下】侧（物块走上表面）
-        out.append(plate(p0, p1, thick, P.SCOOP_W, inward=-1))
-    for p0, p1 in bot:                      # 板体长在【上】侧
-        out.append(plate(p0, p1, thick, P.SCOOP_W, inward=+1))
+    for i in range(N):
+        t0 = a0 + (a1 - a0) * i / N
+        t1 = a0 + (a1 - a0) * (i + 1) / N
+        tm = (t0 + t1) / 2
+        seg = 2 * R * math.sin((t1 - t0) / 2) * 1.08
+        # 【厚度到前端要收薄】板体长在背离圆心（= 朝下）的一侧，
+        # 越靠近圆弧最低处，"往下长"越容易扎进地面。所以逐段把厚度卡到
+        # "外表面刚好不入地"：(R + t)·|sin| <= 轴高。前端因此自然收成一个薄刃，
+        # 这跟真件"前缘是薄而韧的刃口"也是一致的。
+        tk = thick
+        if math.sin(tm) < 0:
+            # 限的是【盒子外下角】而不是外表面中点：盒子有长度，角比中点更低。
+            # 上一版只限中点，结果碰撞体最低点还是入地 1.13 mm。
+            lim = math.sqrt(max(0.0, (hub / abs(math.sin(tm))) ** 2 - (seg / 2) ** 2)) - R
+            tk = max(P.SCOOP_EDGE_T, min(thick, lim))
+            # 上面是按"中点角"解的近似，盒角实际比它再低一点点（实测还差 1 mm）。
+            # 直接把盒子四个角算出来，低于地面就继续收薄，收到最薄为止。
+            for _ in range(8):
+                rc_ = R + tk / 2
+                cy_ = cy + rc_ * math.sin(tm)
+                lowest = (P.SCOOP_PIVOT[1] + cy_) + P.WHEEL_R \
+                    - abs(seg / 2 * math.sin(tm + math.pi / 2)) \
+                    - abs(tk / 2 * math.cos(tm + math.pi / 2))
+                if lowest >= 0.0002 or tk <= P.SCOOP_EDGE_T:
+                    break
+                tk = max(P.SCOOP_EDGE_T, tk - 0.0004)
+        rc = R + tk / 2
+        out.append(((cx + rc * math.cos(tm), cy + rc * math.sin(tm), 0.0),
+                    tm + math.pi / 2, (seg, tk, P.SCOOP_W)))
+
+    # ---------------- 尾部舌头：新 CAD 消掉"出料坎"的那一段 ----------------
+    # 圆弧后端只到 CAD X=128.9（离地 30.9 mm），而门槛在 X=121.81（离地 27.74 mm）。
+    # 光有圆弧的话，铲板尾端比门槛【高 3.2 mm】，物块出舱还是要爬坎。
+    # 新 CAD 在圆弧后面接了一段直的斜面，一路探到 X=121.6 / 离地 26.2 mm ——
+    # 比门槛【低 1.5 mm】。物块推到门槛边是往下掉，不是往上爬。
+    # 这一段【不在圆弧上】，必须单独建：往后延长圆弧只会更高，坎又回来了。
+    (ax, ay), (bx, by) = P.SCOOP_TONGUE
+    ax, ay = ax - P.SCOOP_PIVOT[0], ay - P.SCOOP_PIVOT[1]      # 换到铲板局部系
+    bx, by = bx - P.SCOOP_PIVOT[0], by - P.SCOOP_PIVOT[1]
+    dx, dy = bx - ax, by - ay
+    ln = math.hypot(dx, dy)
+    ang = math.atan2(dy, dx)
+    tt = P.SCOOP_TONGUE_T if thick is None else max(P.SCOOP_TONGUE_T, thick * 0.6)
+    # 盒心要沿法线往【下】偏半个厚度，让盒子的【上表面】落在实测的型面线上，
+    # 否则舌头会整体抬高 tt/2，1.5 mm 的余量直接被吃掉。
+    nx, ny = math.sin(ang), -math.cos(ang)
+    if ny > 0:                                   # 法线必须朝【下】，否则舌头整体抬高 tt/2
+        nx, ny = -nx, -ny
+    out.append((((ax + bx) / 2 + nx * tt / 2, (ay + by) / 2 + ny * tt / 2, 0.0),
+                ang, (ln, tt, P.SCOOP_W)))
     return out
 
-
-# ---------------------------------------------------------------- 世界文件
 def contact_props():
     L = []
 
@@ -303,7 +364,7 @@ def build():
     A(contact_props())
     A("  ]")
     A("}")
-    A("Viewpoint { orientation 1 0 0 -1.5708 position 0 4.2 0 fieldOfView 0.75 }")
+    A("DEF VIEW Viewpoint { orientation 1 0 0 -1.5708 position 0 4.2 0 fieldOfView 0.75 }")
     A("Background { skyColor [ 0.88 0.91 0.95 ] }")
     A("DirectionalLight { direction -0.5 -1 -0.4 intensity 1.2 castShadows TRUE }")
     A("")
@@ -340,6 +401,10 @@ def build():
 
     # ---------------- 机器人 ----------------
     A("DEF CAR Robot {")
+    # 叶片参数面板（Webots 机器人窗口）。双击车体就能打开。
+    # 只挂窗口，不改任何物理 —— 窗口能改的"热改项"是控制器参数，
+    # "冷改项"要写回 JSON + 重新 build_world 才生效，窗口里已经写清楚了。
+    A("  window \"blade_panel\"")
     A("  # 局部系：+X 车头，+Y 上，+Z 车右（右手系）。原点 = 四轮轴心中心，高度 = 轮轴高。")
     A("  translation -1.10 %s -0.55" % f(P.WHEEL_R))
     A("  rotation 0 1 0 0.6")
@@ -399,10 +464,11 @@ def build():
     A("      jointParameters HingeJointParameters { axis 0 0 1 anchor %s %s 0 dampingConstant 0.0008 }"
       % (f(P.SCOOP_PIVOT[0]), f(P.SCOOP_PIVOT[1])))
     A("      device [")
-    A("        RotationalMotor { name \"scoop motor\" maxVelocity %s acceleration 20"
+    # 铲板同理：质量比叶片还小，20 rad/s² 明显偏保守，提到 200。
+    A("        RotationalMotor { name \"scoop motor\" maxVelocity %s acceleration 200"
       % f(P.SCOOP_W_MAX * 1.02))
     A("          maxTorque %s minPosition %s maxPosition %s }"
-      % (f(P.SERVO_STALL_NM), f(P.SCOOP_RANGE[0]), f(P.SCOOP_RANGE[1])))
+      % (f(P.SERVO_RATED_NM), f(P.SCOOP_RANGE[0]), f(P.SCOOP_RANGE[1])))
     A("        PositionSensor { name \"scoop sensor\" }")
     A("      ]")
     A("      endPoint DEF SCOOP_HUB Solid { translation %s %s 0 name \"scoop hub\""
@@ -421,12 +487,10 @@ def build():
       % (f(P.SCOOP_SPRING), f(P.SCOOP_DAMPING)))
     A("            endPoint DEF SCOOP Solid { translation 0 0 0 name \"scoop\" contactMaterial \"scoop\"")
     A("              children [")
-    mv = mesh("scoop", "0.30 0.62 0.45")
-    if mv:
-        A("                " + mv)
-    else:
-        for c, a, sz in scoop_shell():
-            A("                " + box_vis(c, a, sz, "0.30 0.62 0.45"))
+    # 铲板改成同心圆弧之后，老 CAD 网格（scoop.stl）已经不是这个形状了，
+    # 再拿它当视觉就会"看到的和碰到的不是一个东西"。所以视觉直接用弧段本身。
+    for c, a, sz in scoop_shell():
+        A("                " + box_vis(c, a, sz, "0.30 0.62 0.45"))
     A("              ]")
     A("              boundingObject Group { children [")
     for c, a, sz in scoop_shell(P.SCOOP_T_COL):
@@ -451,15 +515,21 @@ def build():
     A("      jointParameters HingeJointParameters { axis 0 0 1 anchor %s %s 0 dampingConstant 0.0004 }"
       % (f(P.PADDLE_PIVOT[0]), f(P.PADDLE_PIVOT[1])))
     A("      device [")
-    A("        RotationalMotor { name \"paddle motor\" maxVelocity %s acceleration 30"
+    # 【角加速度从 30 提到 400】原来 30 rad/s² 是随手写的保守值，代价很实在：
+    # 扫入 165°(2.88 rad) 时，光加减速就要 2 x 7.5/30 = 0.5 s，
+    # 一轮进料里【一半时间花在爬速度上】，把 maxVelocity 提上去完全没用。
+    # 按物理算：叶片+轮毂转动惯量 3.2e-5 kg·m²，额定扭矩 0.267 N·m
+    # -> 理论角加速度 8300 rad/s²。给减速箱折算惯量和控制器爬升留 20 倍余量，
+    # 取 400 rad/s²（加速到 7.5 只要 19 ms）。仍然是保守值，不是理论极限。
+    A("        RotationalMotor { name \"paddle motor\" maxVelocity %s acceleration 400"
       % f(P.PADDLE_W_MAX * 1.02))
     # 【不写 min/maxPosition】—— 拨轮要连续整圈转：半圈把物块扫进舱，半圈把叶片带出舱口。
     # 写了限位就转不满一圈，物块会被叶片回摆时扒拉出来。
     if P.PADDLE_RANGE is None:
-        A("          maxTorque %s }" % f(P.SERVO_STALL_NM))
+        A("          maxTorque %s }" % f(P.SERVO_RATED_NM))
     else:
         A("          maxTorque %s minPosition %s maxPosition %s }"
-          % (f(P.SERVO_STALL_NM), f(P.PADDLE_RANGE[0]), f(P.PADDLE_RANGE[1])))
+          % (f(P.SERVO_RATED_NM), f(P.PADDLE_RANGE[0]), f(P.PADDLE_RANGE[1])))
     A("        PositionSensor { name \"paddle sensor\" }")
     A("      ]")
     A("      endPoint DEF PADDLE Solid { translation %s %s 0 name \"paddle\" contactMaterial \"blade\""
@@ -472,25 +542,112 @@ def build():
         A("          Shape { appearance PBRAppearance { baseColor 0.10 0.40 0.82 roughness 0.6 }")
         A("            geometry Cylinder { height %s radius %s subdivision 16 } }"
           % (f(P.PADDLE_W), f(P.PADDLE_HUB_R)))
-    A("          HingeJoint {")
-    A("            jointParameters HingeJointParameters { axis 0 0 1 anchor %s 0 0"
-      % f(P.PADDLE_BLADE_R0))
-    A("              springConstant %s dampingConstant %s }" % (f(P.PADDLE_SPRING), f(P.PADDLE_DAMPING)))
-    A("            endPoint Solid { translation %s 0 0 name \"paddle blade\" contactMaterial \"blade\""
-      % f(P.PADDLE_BLADE_R0 + (P.PADDLE_BLADE_R1 - P.PADDLE_BLADE_R0) / 2))
-    A("              children [ %s ]" % ("" if USE_MESH else
-      "Shape { appearance PBRAppearance { baseColor 0.08 0.34 0.72 roughness 0.7 } geometry Box { size %s %s %s } }"
-      % (f(P.PADDLE_BLADE_R1 - P.PADDLE_BLADE_R0), f(P.PADDLE_BLADE_T), f(P.PADDLE_W))))
-    # 碰撞盒按 check_clipping 实测的网格范围给，不是按名义叶长 —— 叶尖那 1.5 mm
-    # 原来是"看得见碰不着"的，物块会从叶尖穿过去。
-    _bl = P.PADDLE_COL_X[1] - P.PADDLE_COL_X[0]
-    _bc = (P.PADDLE_COL_X[0] + P.PADDLE_COL_X[1]) / 2 - (
-        P.PADDLE_BLADE_R0 + (P.PADDLE_BLADE_R1 - P.PADDLE_BLADE_R0) / 2)
-    A("              boundingObject Pose { translation %s 0 0 children [ "
-      "Box { size %s %s %s } ] }"
-      % (f(_bc), f(_bl), f(P.PADDLE_BLADE_T_COL), f(P.PADDLE_W)))
-    A("              physics Physics { density -1 mass %s }" % f(P.MASS_PADDLE_BLADE))
-    A("            } }")
+    # ============ 叶片：直/弧形 x 单片/双片，**双片是一体件** ============
+    # 【用户 2026-08-18 纠正："双叶就是一体式的啊"】上一版我做成了两个独立的扭簧铰链，
+    # 那等于两片各自挂在轮毂上、互不相干。实件是**一次成型的一个零件**：
+    # 两条叶臂长在同一个根部上，共用一个根部铰链、一根扭簧，
+    # 受力时两臂一起偏转，不会一片让位另一片不动。
+    # 建模上的差别很实在：一体件的等效根部刚度是【两臂并联】，
+    # 而且两臂之间是刚性的 —— 短臂被顶住时长臂跟着一起退，这正是"协同"的意思。
+    def arm_boxes(alpha, r0, r1, fat=1.0):
+        """一条叶臂在【叶片根部坐标系】里的盒子列表 (中心x, 中心y, 转角, 长度)。
+
+        根部坐标系原点在铰链轴上，+X 指向第一条臂。alpha 是这条臂相对 +X 的夹角。
+        r0/r1 传【视觉半径】时得到可见外形；传【碰撞半径】时得到碰撞体。
+        """
+        ln = (r1 - r0) * fat
+        out = []
+        if abs(P.BLADE_CURVE) < 1e-6:
+            out.append(((r0 + ln / 2) * math.cos(alpha),
+                        (r0 + ln / 2) * math.sin(alpha), alpha, ln))
+        else:
+            n, th = 6, P.BLADE_CURVE
+            Rc = ln / abs(th)
+            sgn = 1.0 if th > 0 else -1.0
+            for i in range(n):
+                a0 = th * (i / n - 0.5)
+                a1 = th * ((i + 1) / n - 0.5)
+                am = (a0 + a1) / 2
+                # 先在"沿 +X 的直臂"里排好，再整体绕根部转 alpha
+                lx = r0 + ln / 2 + Rc * math.sin(am)
+                ly = sgn * Rc * (1 - math.cos(am))
+                ca, sa = math.cos(alpha), math.sin(alpha)
+                out.append((lx * ca - ly * sa, lx * sa + ly * ca, alpha + am,
+                            2 * Rc * math.sin(abs(a1 - a0) / 2) * 1.06))
+        return out
+
+    arms = [(0.0, P.PADDLE_BLADE_R0, P.PADDLE_BLADE_R1)]
+    if P.BLADE_N >= 2:
+        # 第二条臂【落后】第一条一个角度：扫入是负向转，所以放在 +BLADE2_OFF，
+        # 扫的时候短臂先到、长臂随后 —— 前面拦一下、后面扫进去。
+        arms.append((P.BLADE2_OFF, P.PADDLE_BLADE_R0, P.BLADE2_R1))
+
+    # ---- 碰撞半径 != 视觉半径 ----------------------------------------------
+    # check_clipping.py 对 paddle.stl 实测：叶片在轮毂坐标系里 X 从 -4.39 伸到
+    # 84.00 mm，而名义叶根/叶尖是 4.5 / 82.52 mm。也就是说实件根部有一段【伸到轴
+    # 后面】的过渡料，叶尖也比名义值长。2026-08-16 那版按名义叶长给碰撞盒，结果
+    # 叶尖 1.5 mm 是"看得见碰不着"的，物块从叶尖穿过去。
+    # 2026-08-18 重写成一体件时我又把这条丢了（碰撞盒只盖 2.9~84.1 mm），
+    # 于是整局一个都收不到。碰撞体【绝不能小于真实件】，这里按实测范围补回来：
+    #   根部一律拉到 PADDLE_COL_X[0]，叶尖在名义值上加实测余量 COL_TIP_EXTRA。
+    # 用【相对名义尺寸的偏置】，不要用写死的绝对端点 —— 预设会改叶长，
+    # 写死端点的话短叶片的碰撞盒会比真件长一大截（dual_tpu 短臂就差 19 mm）。
+    COL_R0 = P.PADDLE_BLADE_R0 - P.PADDLE_COL_ROOT_EXTRA    # 默认 -0.0055
+    COL_TIP_EXTRA = P.PADDLE_COL_TIP_EXTRA                  # +0.00248
+    boxes, cboxes, mass, k_tot = [], [], 0.0, 0.0
+    for alpha, r0, r1 in arms:
+        boxes += arm_boxes(alpha, r0, r1)
+        cboxes += arm_boxes(alpha, COL_R0, r1 + COL_TIP_EXTRA)
+        ln = r1 - r0
+        mass += max(0.001, P.BLADE_RHO * P.PADDLE_W * P.PADDLE_BLADE_T * ln)
+        # 一体件 = 两臂并联，根部等效刚度相加（各自按自己的自由长算）
+        k_tot += (P.PADDLE_SPRING if P.BLADE_E_MPA is None else
+                  P._blade_stiffness(P.BLADE_E_MPA, P.PADDLE_W, P.PADDLE_BLADE_T, ln))
+
+    A('          # 叶片本体：%d 条臂长在同一个根部上，共用一个扭簧铰链（一体件）'
+      % len(arms))
+    # 【铰链必须落在叶根，不能和电机轴同心】—— 这是重写成一体件时踩的坑，值得记死。
+    # 我一开始把 anchor 写成 (0,0,0)，也就是和拨轮电机的轴同心。几何看着一模一样，
+    # 结果整局"一次都没碰到东西"：叶片扫过物块，电机却读不到任何负载。
+    # 原因是力学的：接触力作用在叶片上，通过铰链销传回轮毂。
+    #   · 销子和电机轴【同心】时，这个力【过轴心】，对电机轴的力臂是 0 -> 力矩为 0，
+    #     电机只能感觉到扭簧那一点点回复力矩（10 g 物块 -> 远低于 0.020 N·m 的接触门限）。
+    #   · 销子偏置 R0=4.5 mm 时，销子力对电机轴有力臂，接触力才传得到扭矩反馈上。
+    # 而进料"碰到没碰到"的判据 (_guard) 用的正是电机扭矩 —— 同心等于把这条链路掐断。
+    # 物理上偏置也是对的：柔性叶片的等效铰链在【柔性段的根部】，即轮毂外缘 R0 处，
+    # 不在轴心。
+    _r0 = P.PADDLE_BLADE_R0
+    A('          HingeJoint {')
+    A('            jointParameters HingeJointParameters { axis 0 0 1 anchor %s 0 0'
+      % f(_r0))
+    A('              springConstant %s dampingConstant %s }'
+      % (f(k_tot), f(P.PADDLE_DAMPING * len(arms))))
+    A('            endPoint Solid { translation %s 0 0 name "paddle blade"'
+      ' contactMaterial "blade"' % f(_r0))
+    A('              children [')
+    for bx, by, ang, sl in boxes:
+        A('                Pose { translation %s %s 0 rotation 0 0 1 %s children ['
+          % (f(bx - _r0), f(by), f(ang)))
+        # 【叶片颜色不能乱改 —— 它是本车视野里最大的一块自身表面】
+        # 2026-08-18 我把叶片从蓝改成橙 (0.90 0.55 0.15)，整局收集率直接塌到 1/12。
+        # 原因：停放角 PADDLE_PARK=-60°，叶片正好垂在相机视场里，而橙色在
+        # vision.classify() 的黄判据 (R>130, G>95, B<0.62G, |R-G|<90) 边界上，
+        # 光照一变就被判成【黄色圆柱】，反投影出来是车前 0.22 m 的"物块"。
+        # 车于是一遍遍开去收一个不存在的东西（真物块其实在 0.44 m 外）。
+        # 蓝色 (0.08 0.34 0.72) 在红/黄两条判据下都是死的 R=20，安全。
+        A('                  Shape { appearance PBRAppearance { baseColor 0.08 0.34 0.72'
+          ' roughness 0.7 } geometry Box { size %s %s %s } } ] }'
+          % (f(sl), f(P.PADDLE_BLADE_T), f(P.PADDLE_W)))
+    A('              ]')
+    A('              boundingObject Group { children [')
+    for bx, by, ang, sl in cboxes:
+        A('                Pose { translation %s %s 0 rotation 0 0 1 %s children ['
+          % (f(bx - _r0), f(by), f(ang)))
+        A('                  Box { size %s %s %s } ] }'
+          % (f(sl), f(P.PADDLE_BLADE_T_COL), f(P.PADDLE_W)))
+    A('              ] }')
+    A('              physics Physics { density -1 mass %s }' % f(mass))
+    A('            } }')
     A("        ]")
     A("        boundingObject " + cyl_z(P.PADDLE_W, P.PADDLE_HUB_R, 10))
     A("        physics Physics { density -1 mass %s damping Damping { linear 0 angular 0.02 } }"
@@ -580,9 +737,16 @@ def selfcheck():
     chk(clr > P.TARGET_STEP, "底板离地 %.2f mm <= 目标区台面 4 mm，开不上台面" % (clr * 1000))
     chk(clr - P.TARGET_STEP > 0.002,
         "底板离地仅比台面高 %.2f mm，余量 < 2 mm，上台面必刮" % ((clr - P.TARGET_STEP) * 1000), hard=False)
-    if P.SCOOP_LOW_H <= P.TARGET_STEP:
-        info.append("铲板落下位最低点 %.2f mm 低于台面 4 mm，靠柔性挠曲 + 卸料前抬起（设计如此）"
-                    % (P.SCOOP_LOW_H * 1000))
+    # C-A 铲板（同心圆弧构型）。SCOOP_LOW_H 是【老 CAD 弯壳】的最低点，
+    # 现在的铲板就是 scoop_shell() 那些弧段，最低点得从它们身上量。
+    sc_low = min((P.SCOOP_PIVOT[1] + c[1] - abs(sz[0] / 2 * math.sin(a))
+                  - abs(sz[1] / 2 * math.cos(a))) - G
+                 for c, a, sz in scoop_shell(P.SCOOP_T_COL))
+    chk(sc_low > -0.0005, "铲板碰撞体最低点 %.2f mm 已经扎进地面，会犁地" % (sc_low * 1000),
+        hard=False)
+    if sc_low <= P.TARGET_STEP:
+        info.append("铲板前刃最低 %.2f mm，低于目标区台面 4 mm，上台面前必须先抬起（设计如此）"
+                    % (sc_low * 1000))
     # C-B 拨轮扫掠圆
     low = (P.PADDLE_PIVOT[1] - P.PADDLE_BLADE_R1) - G
     if low <= 0:
@@ -591,9 +755,15 @@ def selfcheck():
     ax_, ay = P.PADDLE_PIVOT
     # 【叶片与铲板都是软&韧的柔性件】——扫掠圆切入结构是设计意图（互相让位），
     # 不是干涉缺陷。所以这里只报【挠曲量】，不判风险。挠曲量太大才是问题。
-    for nm, pt in (("舱顶前缘", P.BIN_ROOF_FRONT),
-                   ("铲板前刃", (P.L(X=182.61), P.L(Y=-8.03))),
-                   ("铲板驼峰", (P.L(X=141.64), P.L(Y=15.02)))):
+    # 铲板已经改成【与叶尖同心】的圆弧，间隙全程恒定，不再需要逐点报挠曲量。
+    # 这里直接把恒定间隙报出来，反倒是它变了才要警觉。
+    gap = P.SCOOP_ARC_R - P.PADDLE_BLADE_R1
+    chk(gap > 0, "铲板工作面半径 %.1f 小于叶尖半径 %.1f，叶片会直接铲进铲板"
+        % (P.SCOOP_ARC_R * 1000, P.PADDLE_BLADE_R1 * 1000))
+    info.append("叶尖-铲板间隙【全程恒定 %.1f mm】（同心，%.0f°~%.0f° 一次扫完）"
+                % (gap * 1000, math.degrees(P.SCOOP_ARC_SPAN[0]),
+                   math.degrees(P.SCOOP_ARC_SPAN[1])))
+    for nm, pt in (("舱顶前缘", P.BIN_ROOF_FRONT),):
         d = math.hypot(pt[0] - ax_, pt[1] - ay)
         # 只有【行程真的扫得到】的那些点才算数。改成"扫到 -180 再原路退回"之后，
         # 有的点已经落在行程之外，再报就是虚惊。
@@ -644,10 +814,36 @@ def selfcheck():
           % (math.degrees(P.PADDLE_RANGE[0]), math.degrees(P.PADDLE_RANGE[1]), span))
     chk(P.PUSHER_PLATE_Y[0] > P.BIN_FLOOR_FRONT[1],
         "推板下沿低于进舱门槛，推到头会卡住舱底前缘")
-    # C-D2 推板不能撞铲板（同一 Robot 内不自碰撞，只能几何保证）
-    chk(P.PUSHER_END_X < P.SCOOP_REAR_TIP[0] - 0.002,
-        "推板终点 %.1f 会穿过铲板后尖 %.1f" %
-        (P.PUSHER_END_X * 1000, P.SCOOP_REAR_TIP[0] * 1000))
+    # C-D2 推板不能撞铲板（同一 Robot 内不自碰撞，Webots 不会报，只能几何保证）
+    # 【2026-08-18 这条校核本身是错的，改掉】原来拿【圆弧中心线】的端点当"铲板尾端"，
+    # 漏了碰撞盒的半厚和角点外扩，把真实尾端算大了 4.2 mm；
+    # 更要命的是它只算 0° 姿态，而卸货时铲板是抬到 SCOOP_LIFT 的，
+    # 抬起来尾端还会【继续往舱里缩】（跷跷板：前刃抬高 = 尾端下沉且后移）。
+    # 现在改成扫真实碰撞轮廓，并且扫遍整个抬角范围取最坏值。
+    def _scoop_rear_x(lift):
+        sx, sy = P.SCOOP_PIVOT
+        ca, sa = math.cos(lift), math.sin(lift)
+        best = 1e9
+        for c, ang, sz in scoop_shell(P.SCOOP_T_COL):
+            hw, hh = sz[0] / 2.0, sz[1] / 2.0
+            cb, sb = math.cos(ang), math.sin(ang)
+            for ex in (-hw, hw):
+                for ey in (-hh, hh):
+                    px = c[0] + ex * cb - ey * sb
+                    py = c[1] + ex * sb + ey * cb
+                    qx = sx + px * ca - py * sa
+                    qy = sy + px * sa + py * ca
+                    if P.PUSHER_PLATE_Y[0] - 0.002 <= qy <= P.PUSHER_PLATE_Y[1]:
+                        best = min(best, qx)
+        return best
+    _scoop_rear = min(_scoop_rear_x(math.radians(a)) for a in (0, 10, 20, 30, 40, 45))
+    chk(P.PUSHER_END_X < _scoop_rear - 0.001,
+        "推板终点 %.1f 会顶死铲板尾端 %.1f（整个抬角范围内的最坏值）" %
+        (P.PUSHER_END_X * 1000, _scoop_rear * 1000))
+    # 卸货用的抬角单独再报一次，方便对着 car_params 的注释核
+    chk(abs(_scoop_rear_x(P.SCOOP_UNLOAD) - P.PUSHER_TAIL_CLEAR_X) < 0.0008,
+        "car_params.PUSHER_TAIL_CLEAR_X=%.1f 与实测尾端 %.1f 对不上（CAD 改过就要同步）" %
+        (P.PUSHER_TAIL_CLEAR_X * 1000, _scoop_rear_x(P.SCOOP_UNLOAD) * 1000), hard=False)
     # C-E0 底板缺口必须罩得住铲板，否则物块进不来
     chk(P.BASE_NOTCH_Z[1] - P.BASE_NOTCH_Z[0] >= P.SCOOP_W,
         "底板缺口宽 %.1f mm < 铲板宽 %.1f mm" %

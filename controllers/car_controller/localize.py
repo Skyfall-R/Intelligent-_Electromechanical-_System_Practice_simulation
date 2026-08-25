@@ -48,6 +48,9 @@ class Localizer:
         self.Pm = [[0.02 ** 2, 0, 0], [0, 0.02 ** 2, 0], [0, 0, math.radians(2) ** 2]]
         self.n_acc = 0
         self.n_rej = 0
+        # 【纯陀螺航向】从已知起点自由积分，不受 ToF 修正影响。
+        # 它只用来【拦住 180° 翻转】，不参与状态估计本身。
+        self.th_gyro = th
         self._win = []            # 最近 N 次 ToF 更新的采纳/丢弃，用来判"位姿假设还成不成立"
 
     # ---------------------------------------------------------------- 预测
@@ -69,6 +72,7 @@ class Localizer:
         self.x += (vx * c - vy * s) * dt
         self.z += (-vx * s - vy * c) * dt
         self.th = wrap(self.th + wz * dt)
+        self.th_gyro = wrap(self.th_gyro + wz * dt)
         # 过程噪声：麦轮打滑给平移一个偏大的噪声，陀螺零偏游走给角度
         q_lin = (0.35 * abs(vx) + 0.5 * abs(vy) + 0.02) * dt
         q_ang = (0.05 * abs(wz) + math.radians(0.3)) * dt
@@ -117,12 +121,21 @@ class Localizer:
             self._note(0)                      # 超量程/打不到墙，也算这一路没帮上忙
             return False
         pred = e[0]
-        y = meas - pred
-        if abs(y) > GATE:
-            self.n_rej += 1
+        # 【掠射角的读数不能用】射线越接近平行于墙面，距离对航向的偏导越大：
+        # 入射角 80° 时航向差 1° 就能让预测距离差几十毫米，于是
+        #   ① 正确的读数被门限当成"打在物块上"丢掉；
+        #   ② 错误的墙关联反而能"对得上"，把估计一路带到镜像解上。
+        # 实测整局后半段就是这么锁死的（估计偏 0.8 m，sigma 却报 8 mm）。
+        # 只采纳入射角 60° 以内（法向分量 > 0.5）的读数：宁可少修，不可修错。
+        if self._incidence(name, e[1]) < 0.5:
             self._note(0)
-            return False                       # 多半打在物块上，丢弃
-        # 数值雅可比（3 次前向差分。解析式在角落处会分段，数值的更稳）
+            return False
+        y = meas - pred
+        # 【门限必须随自身不确定度放宽】2026-08-17 实测查出来的锁死机制：
+        # 门限写死 0.25 m 时，一旦估计偏了 0.3 m，【真墙给的正确读数】新息也超过 0.25，
+        # 被当成"打在物块上"全部丢掉 —— 于是唯一能救它的观测被自己关在门外，
+        # 偏差再也回不来。实测整局后半段 z 差 0.34 m，而它自报 sigma 只有 10 mm。
+        # 改成 3σ 门限（σ 由 S 给出，含位姿协方差），再兜一个 GATE 下限。
         H, d = [0.0, 0.0, 0.0], (1e-4, 1e-4, 1e-4)
         base = (self.x, self.z, self.th)
         for i in range(3):
@@ -133,9 +146,12 @@ class Localizer:
                 self._note(0)
                 return False                   # 扰动换了墙，这一步不修正
             H[i] = (ee[0] - pred) / d[i]
-        # S = H P H^T + R
         HP = [sum(H[k] * self.Pm[k][j] for k in range(3)) for j in range(3)]
         S = sum(HP[j] * H[j] for j in range(3)) + R_TOF
+        if abs(y) > max(GATE, 3.0 * math.sqrt(S)):
+            self.n_rej += 1
+            self._note(0)
+            return False                       # 多半打在物块上，丢弃
         K = [sum(self.Pm[i][k] * H[k] for k in range(3)) / S for i in range(3)]
         self.x += K[0] * y
         self.z += K[1] * y
@@ -144,18 +160,75 @@ class Localizer:
         ax, az, ath = getattr(self, "_anchor", (self.x, self.z, self.th))
         dx, dz = self.x - ax, self.z - az
         dmag = math.hypot(dx, dz)
+        clip = 1.0
         if dmag > self.MAX_CORR_M:
-            k = self.MAX_CORR_M / dmag
-            self.x, self.z = ax + dx * k, az + dz * k
+            clip = self.MAX_CORR_M / dmag
+            self.x, self.z = ax + dx * clip, az + dz * clip
         dth = wrap(self.th - ath)
         if abs(dth) > self.MAX_CORR_RAD:
             self.th = wrap(ath + math.copysign(self.MAX_CORR_RAD, dth))
+        # 【协方差只能按"真正采纳了多少"来降】——上一版这里降的是【完整】的 K·H·P，
+        # 可状态其实只挪了 clip 那一小部分。等于"没听进去，却按听进去了那么自信"。
+        # 后果实测过：估计偏 0.3 m 而 sigma 报 10 mm，P 一小 K 就小，
+        # 再多的正确观测也推不动它 —— 卸货那一次就是这么把料推到台面外的。
         for i in range(3):
             for j in range(3):
-                self.Pm[i][j] -= K[i] * HP[j]
+                self.Pm[i][j] -= clip * K[i] * HP[j]
+        self._clamp_heading()
+        self._clamp_arena()
         self.n_acc += 1
         self._note(1)
         return True
+
+    def _incidence(self, name, wall):
+        """射线方向与该墙法向夹角的余弦（1 = 垂直打上去，0 = 擦着走）。"""
+        (_, _), (dx, dz) = SENSORS[name]
+        c, s = math.cos(self.th), math.sin(self.th)
+        wx = dx * c + dz * s
+        wz_ = -dx * s + dz * c
+        return abs(wx) if wall[0] == "x" else abs(wz_)
+
+    # ---------------------------------------------------------------- 物理约束
+    # 【航向走廊 —— 专门拦镜像解】
+    # 矩形场地 + 两路左向 + 一路后向，把位姿绕场心转 180° 之后，
+    # 三路 ToF 读到的距离【逐一相等】—— 数学上这两个解完全无法区分。
+    # 实测后果（2026-08-18 整局）：第二次卸货开到了对称的那个角，
+    # BLOCK 1/3/4/6 落在 z=+0.8（应为 -0.9），x 一点不差、z 差 1600 mm，四个球全废。
+    #
+    # 唯一能打破对称的是【陀螺从已知起点积分出来的航向】：材料说明 JY901S
+    # 动态零偏 ±0.5 °/s，标定后 10 min 量级的漂移是几度到十几度，
+    # 离 180° 差着一个数量级。所以给 EKF 的航向设一条 ±25° 的走廊：
+    # 走廊内 ToF 想怎么修都行，想翻到镜像解就必须先跨过这条线 —— 跨不过去。
+    # 这不是"把陀螺当真值"，是拿它当【拓扑约束】，只否掉不可能的那一支。
+    MAX_TH_DEV = math.radians(25)
+
+    def _clamp_heading(self):
+        d = wrap(self.th - self.th_gyro)
+        if abs(d) > self.MAX_TH_DEV:
+            self.th = wrap(self.th_gyro + math.copysign(self.MAX_TH_DEV, d))
+            self.Pm[2][2] = max(self.Pm[2][2], math.radians(6) ** 2)
+
+    def _clamp_arena(self):
+        """估计位姿不许跑到场地外面去 —— 车在墙里是物理上不可能的事。
+
+        实测：EKF 一度把自己估到 z=-1.088，而场地只有 z∈[-1,1]。
+        这种解本该在出现的那一刻就被否掉，而不是让它继续参与后面的关联与修正。
+        留出半个车身 + 一点余量作为可达边界。
+        """
+        mx = P.ARENA_X / 2 - P.CAR_FRONT_X
+        mz = P.ARENA_Z / 2 - P.CAR_FRONT_X
+        hit = False
+        if not -mx <= self.x <= mx:
+            self.x = max(-mx, min(mx, self.x))
+            hit = True
+        if not -mz <= self.z <= mz:
+            self.z = max(-mz, min(mz, self.z))
+            hit = True
+        if hit:
+            # 撞到物理边界说明这个假设本身有问题，把不确定度还回去，
+            # 好让后面的观测有能力把它拉回来。
+            for i in range(2):
+                self.Pm[i][i] = max(self.Pm[i][i], 0.05 ** 2)
 
     # ---------------------------------------------------------------- 健康度
     def _note(self, ok):

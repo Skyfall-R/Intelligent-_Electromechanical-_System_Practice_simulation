@@ -17,3 +17,14 @@ _to_delete/
 results/drivecal.csv
 results/truth.csv
 results/probe_marks.csv
+
+# ---- 2026-08-24 推 GitHub 之前加的 ----
+# 仿真每跑一局就往 results/ 里吐几十个文件，累计 600+ 个。它们是**可再生的**
+# （重跑一遍就有），而且会把仓库淹掉，别人 clone 下来根本找不到重点。
+# 已经跟踪的那几个汇总文件（results/car.log 等）不受影响 —— .gitignore
+# 只管未跟踪的文件。
+results/
+results_night/
+results_port_*/
+# 本地备份包，几十 MB，不进版本库
+_backup_*.tar.gz

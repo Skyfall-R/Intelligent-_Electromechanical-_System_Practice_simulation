@@ -1,0 +1,72 @@
+<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8">
+<style>
+ :root{--bg:#12141a;--fg:#e8eaf0;--dim:#8b93a7;--ln:#2a2f3d;--ok:#4ec9a5;--warn:#e8b84b;--bad:#e8685d;--acc:#6aa9ff}
+ body{margin:0;padding:12px;background:var(--bg);color:var(--fg);font:13px/1.55 "PingFang SC","Microsoft YaHei",system-ui,sans-serif;width:360px}
+ h3{font-size:12px;color:var(--dim);text-transform:uppercase;letter-spacing:.07em;margin:14px 0 6px}
+ h3:first-child{margin-top:0}
+ .row{display:flex;align-items:center;gap:8px;margin:7px 0}
+ .row label{flex:0 0 84px;font-size:12px;color:var(--dim)}
+ .row input[type=range]{flex:1;accent-color:var(--acc)}
+ .row .v{flex:0 0 62px;text-align:right;font-variant-numeric:tabular-nums;font-size:12px}
+ select,button{background:#1b1f29;color:var(--fg);border:1px solid var(--ln);border-radius:5px;padding:6px 9px;font:inherit;cursor:pointer}
+ button:hover{border-color:var(--acc)}
+ button.primary{background:var(--acc);color:#0b1020;border-color:var(--acc);font-weight:600}
+ table{width:100%;border-collapse:collapse;font-size:12px}
+ td{padding:3px 0;border-bottom:1px solid #1e222c} td:last-child{text-align:right;font-variant-numeric:tabular-nums}
+ .note{font-size:11.5px;color:var(--dim);line-height:1.5;margin-top:8px}
+ .live{color:var(--ok)} .cold{color:var(--warn)}
+ #log{font:11px/1.4 ui-monospace,Consolas,monospace;color:var(--dim);max-height:90px;overflow:auto;margin-top:8px;white-space:pre-wrap}
+</style></head><body>
+<h3>叶片预设</h3>
+<div class="row"><label>当前</label><select id="sel" style="flex:1"></select></div>
+
+<h3>可以【本局立即生效】的 <span class="live">● 热改</span></h3>
+<div class="row"><label>扫入角速度</label><input type="range" id="sweep_w" min="0.5" max="13" step="0.1"><span class="v" id="v_sweep_w"></span></div>
+<div class="row"><label>扫入终点</label><input type="range" id="sweep_in_deg" min="-186" max="-100" step="1"><span class="v" id="v_sweep_in_deg"></span></div>
+<button class="primary" id="apply">应用到本局</button>
+
+<h3>需要【重启仿真】的 <span class="cold">● 冷改</span></h3>
+<div class="row"><label>叶尖半径</label><input type="range" id="blade_r1" min="60" max="95" step="0.25"><span class="v" id="v_blade_r1"></span></div>
+<div class="row"><label>叶片厚度</label><input type="range" id="blade_t" min="1" max="10" step="0.1"><span class="v" id="v_blade_t"></span></div>
+<div class="row"><label>扭簧刚度</label><input type="range" id="spring" min="0.02" max="1.5" step="0.01"><span class="v" id="v_spring"></span></div>
+<div class="row"><label>对物块摩擦</label><input type="range" id="mu_blade_block" min="0.05" max="0.9" step="0.01"><span class="v" id="v_mu_blade_block"></span></div>
+<button id="save">写回 blade_presets.json</button>
+<div class="note">几何、刚度、摩擦都写进世界文件里，Webots 运行中改不了。写回 JSON 之后
+需要重新 <code>python build_world.py</code> 再重启仿真才生效。<b>热改</b>那两项是控制器参数，点"应用"立刻变。</div>
+
+<h3>实时状态</h3>
+<table id="st"></table>
+<div id="log"></div>
+
+<script type="module">
+import RobotWindow from 'https://cyberbotics.com/wwi/R2025a/RobotWindow.js';
+const KEYS=["sweep_w","sweep_in_deg","blade_r1","blade_t","spring","mu_blade_block"];
+const MM=["blade_r1","blade_t"];
+const FMT={sweep_w:v=>v.toFixed(1)+" rad/s",sweep_in_deg:v=>v.toFixed(0)+"°",
+           blade_r1:v=>v.toFixed(2)+" mm",blade_t:v=>v.toFixed(1)+" mm",
+           spring:v=>v.toFixed(2),mu_blade_block:v=>v.toFixed(2)};
+let DB={active:"stock",presets:{}}, cur="stock";
+const $=i=>document.getElementById(i);
+const g=k=>{const v=DB.presets[cur][k];return MM.includes(k)?v*1000:v;};
+const s_=(k,v)=>{DB.presets[cur][k]=MM.includes(k)?v/1000:v;};
+function fill(){ $("sel").innerHTML=Object.entries(DB.presets)
+  .map(([k,p])=>`<option value="${k}"${k===cur?" selected":""}>${p.label||k}</option>`).join(""); }
+function sync(){ KEYS.forEach(k=>{ if(DB.presets[cur][k]===undefined)return;
+  $(k).value=g(k); $("v_"+k).textContent=FMT[k](g(k)); }); }
+function log(s){ const d=$("log"); d.textContent=(s+"\n"+d.textContent).slice(0,1200); }
+
+window.robotWindow=new RobotWindow();
+window.robotWindow.receive=function(m){
+  if(m.startsWith("presets ")){ DB=JSON.parse(m.slice(8)); cur=DB.active in DB.presets?DB.active:Object.keys(DB.presets)[0]; fill(); sync(); log("已载入 "+Object.keys(DB.presets).length+" 组预设，当前 "+cur); }
+  else if(m.startsWith("status ")){ const d=JSON.parse(m.slice(7));
+    $("st").innerHTML=Object.entries(d).map(([k,v])=>`<tr><td>${k}</td><td>${v}</td></tr>`).join(""); }
+  else log(m);
+};
+KEYS.forEach(k=>$(k).addEventListener("input",e=>{ s_(k,parseFloat(e.target.value)); $("v_"+k).textContent=FMT[k](g(k)); }));
+$("sel").addEventListener("change",e=>{ cur=e.target.value; DB.active=cur; sync();
+  window.robotWindow.send("use "+cur); log("切到预设 "+cur+"（热改项立即生效，冷改项要重启）"); });
+$("apply").onclick=()=>{ window.robotWindow.send("live "+JSON.stringify(
+  {sweep_w:DB.presets[cur].sweep_w, sweep_in_deg:DB.presets[cur].sweep_in_deg})); log("已应用热改项"); };
+$("save").onclick=()=>{ DB.active=cur; window.robotWindow.send("save "+JSON.stringify(DB)); log("已请求写回 JSON"); };
+window.robotWindow.send("hello");
+</script></body></html>

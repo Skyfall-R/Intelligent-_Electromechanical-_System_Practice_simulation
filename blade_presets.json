@@ -1,0 +1,57 @@
+{
+  "_readme": [
+    "叶片参数预设（单一真源：HTML 面板改它、仿真读它、夜跑测试按名字轮换它）。",
+    "用法：启动 Webots 前设 BLADE=<名字>，car_params.py 会在 import 时覆盖对应常数。",
+    "【刚度不是拍的】填材料 E_MPa 和 density，car_params 按悬臂板 k=3EI/L 算出扭簧刚度、",
+    "按 密度x体积 算出叶片质量。所以每一组都对应一个真实可采购的件。",
+    "长度 m、角度 度、E_MPa 兆帕、density kg/m³。"
+  ],
+  "active": "flex_tpu",
+  "presets": {
+    "rigid_al": {
+      "label": "① 刚性 · 6061铝 3 mm 直板",
+      "note": "E=69 GPa 算出 k≈633 N·m/rad，实际上就是不让位。看刚性叶片会不会把物块拍飞/把机构顶死。",
+      "material": "6061 铝",
+      "E_MPa": 69000, "density": 2700,
+      "blade_r1": 0.08252, "blade_r0": 0.00450,
+      "blade_t": 0.00300, "blade_t_col": 0.00600,
+      "curve_deg": 0.0, "n_blade": 1,
+      "damping": 0.02, "mu_blade_block": 0.20,
+      "sweep_in_deg": -165.0, "sweep_w": 7.5
+    },
+    "flex_tpu": {
+      "label": "② 柔性 · TPU邵氏A85 3 mm 直板（基准）",
+      "note": "E=12 MPa 算出 k≈0.11 N·m/rad，与之前手填的 0.12 基本一致，所以是基准组。",
+      "material": "TPU 邵氏A85",
+      "E_MPa": 12, "density": 1200,
+      "blade_r1": 0.08252, "blade_r0": 0.00450,
+      "blade_t": 0.00300, "blade_t_col": 0.00600,
+      "curve_deg": 0.0, "n_blade": 1,
+      "damping": 0.006, "mu_blade_block": 0.20,
+      "sweep_in_deg": -165.0, "sweep_w": 7.5
+    },
+    "curved_pc": {
+      "label": "③ 弧形 · PC 2 mm 后掠 25°",
+      "note": "半刚(k≈6.3)+兜形。赌的是兜住会滚的圆柱而不是把它拍走；代价是叶尖到铲板的间隙不再处处相等。",
+      "material": "PC 聚碳酸酯",
+      "E_MPa": 2300, "density": 1200,
+      "blade_r1": 0.08252, "blade_r0": 0.00450,
+      "blade_t": 0.00200, "blade_t_col": 0.00500,
+      "curve_deg": 25.0, "n_blade": 1,
+      "damping": 0.010, "mu_blade_block": 0.25,
+      "sweep_in_deg": -165.0, "sweep_w": 7.5
+    },
+    "dual_tpu": {
+      "label": "④ 双叶协同 · 短(66)+长(83) TPU 3 mm，错开 25°",
+      "note": "短叶先到、把物块拦住扶正；长叶随后扫进舱。两片各自带扭簧、独立让位。对会滚会溜的物块最有希望。",
+      "material": "TPU 邵氏A85",
+      "E_MPa": 12, "density": 1200,
+      "blade_r1": 0.06600, "blade_r0": 0.00450,
+      "blade_t": 0.00300, "blade_t_col": 0.00600,
+      "curve_deg": 0.0,
+      "n_blade": 2, "blade2_r1": 0.08252, "blade2_off_deg": 25.0,
+      "damping": 0.006, "mu_blade_block": 0.20,
+      "sweep_in_deg": -165.0, "sweep_w": 7.5
+    }
+  }
+}
